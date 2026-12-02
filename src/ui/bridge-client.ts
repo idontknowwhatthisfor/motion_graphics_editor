@@ -4,8 +4,8 @@
  * source "claude" so edits land in a reviewable change set.
  */
 import type { Command } from "../core/commands";
-import { NO_PROJECT_OPEN, serializeProject } from "../core/project-io";
-import { saveProject, startExport, type ExportRequest } from "./api";
+import { NO_PROJECT_OPEN, projectSwitched, serializeProject, SWITCH_BLOCKED } from "../core/project-io";
+import { listProjects, openProject, saveProject, startExport, type ExportRequest } from "./api";
 import { editor, getUI, setUI } from "./state";
 
 type Handler = (params: any) => unknown | Promise<unknown>;
@@ -60,7 +60,9 @@ const handlers: Record<string, Handler> = {
     setClaude({ action: p.action });
     return true;
   },
-  dispatch: (p: { commands: Command[]; label?: string }) => {
+  dispatch: (p: { commands: Command[]; label?: string; expectProject?: string }) => {
+    if (p.expectProject !== undefined && (getUI().screen !== "editor" || getUI().projectName !== p.expectProject))
+      throw new Error(projectSwitched(p.expectProject, getUI().screen === "editor" ? getUI().projectName : undefined));
     needOpenProject();
     if (getUI().claude.stopped) throw new Error("Stopped by the user. Ask them to press Resume in the Claude panel.");
     const r = editor.dispatch(p.commands, { source: "claude", label: p.label });
@@ -80,6 +82,17 @@ const handlers: Record<string, Handler> = {
     return { changeSetId: open.id, status: cs?.status ?? "empty" };
   },
   getChangeSets: () => changeSetSummary(),
+  listProjects: async () => (await listProjects()).sort((a, b) => b.modified - a.modified).map((x) => x.name),
+  openProject: async (p: { name: string }) => {
+    const name = String(p.name ?? "");
+    if (getUI().screen === "editor" && getUI().projectName === name) return true;
+    if (!(await listProjects()).some((x) => x.name === name)) throw new Error(`No project named "${name}"`);
+    if (getUI().screen === "editor" && editor.pendingChangeSets.length) throw new Error(SWITCH_BLOCKED);
+    if (pendingExport) throw new Error("An export request is waiting for the user's approval; try again after it");
+    await saveProject();
+    if (!(await openProject(name))) throw new Error(`Could not open "${name}"`);
+    return true;
+  },
   requestExport: async (p: { format: string; fps?: number; width?: number }) => {
     needOpenProject();
     if (pendingExport) throw new Error("Another export request is waiting for approval");

@@ -190,6 +190,24 @@ Resolve's fuscript when installed. kp confirmed on 5 Nov 2026 that the
 lower-third .comp looks right in Resolve's Fusion page (sizes in image-width
 units, pivots, text placement, PNG alpha).
 
+Claude's field report fixes (Dec 2026, tests/claude-fixes.test.ts): every
+MCP edit goes through mcp/batch.ts `prepareBatch` (unknown fields are errors;
+`ref` + "$ref" lets a batch use ids it creates, also inside paths; a command
+naming a layer goes to that layer's comp). comp.create takes settings at the
+top level; layer.add opts gained roundness, align, strokeColor/strokeWidth,
+fill and refuses unknown keys; layer.update sets a Prop's value when given a
+plain value; animator.add takes `reveal`; shape.addOperator takes `values`
+(a repeater with rotation and no position starts at [0, 0]). Format version
+2: ellipses start at 12 o'clock clockwise; v1 ellipses are migrated with
+`legacyPath`. Renders queue and use their own .cache/mcp-frames/<uuid>
+folder (parallel renders used to overwrite each other). get_layer
+`measure: true` and add_layer font warnings use mcp/frames.ts (Local Font
+Access in headless Chrome); missing fonts fall back to sans-serif. The MCP
+server pins the project it works on: after the user switches, edits and
+renders are refused until get_project `open` (bridge openProject; refused
+while a change set waits) or begin_change_set. submit_change_set explains
+Auto-keep.
+
 Milestone 2 (P1) is complete. Then, in PRD order:
 1. Resolve-ready export polish and Gate 1 (kp finishes a 15 s overlay by hand).
 2. Mask path and gradient handles in the viewer; local font list.

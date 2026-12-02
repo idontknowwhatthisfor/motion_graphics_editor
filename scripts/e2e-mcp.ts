@@ -124,6 +124,27 @@ for (let i = 0; i < 20 && s3.status === "running"; i++) {
 }
 check(s3.status === "cancelled", `cancelling the waiting call cancels the export (${s3.status} at ${s3.done}/${s3.total})`);
 
+// The user opens another project mid-session: Claude's edits are refused (not
+// applied to the wrong project) until Claude reopens its project.
+rmSync(join(ROOT, "projects/e2e-mcp-2"), { recursive: true, force: true });
+await fetch(`${url}api/project?name=e2e-mcp-2`, { method: "PUT", body: serializeProject(lowerThirdProject()) });
+await page.locator(".topbar button", { hasText: "Projects" }).click();
+await page.locator(".card[data-project=e2e-mcp-2]").click();
+await page.waitForFunction(() => (document.querySelector(".pname-input") as HTMLInputElement)?.value === "e2e-mcp-2");
+const switched = await call("add_layer", { type: "null", name: "Wrong project" }).then(() => "", (e: Error) => e.message);
+check(/now has "e2e-mcp-2" open, not "e2e-mcp"/.test(switched), "edits are refused after the user opens another project");
+const g = await data("get_project");
+check(/e2e-mcp/.test(g.notice ?? "") && g.projects?.includes("e2e-mcp") && g.projects?.includes("e2e-mcp-2"), "get_project explains the switch and lists projects");
+await data("get_project", { open: "e2e-mcp" });
+await page.waitForFunction(() => (document.querySelector(".pname-input") as HTMLInputElement)?.value === "e2e-mcp");
+check(true, "get_project open switches the editor back");
+await data("begin_change_set", { name: "Back again" });
+await data("add_layer", { type: "null", name: "Right project" });
+check((await page.locator(".tl-row.layer .lname", { hasText: "Right project" }).count()) === 1, "edits work again in the reopened project");
+await data("submit_change_set");
+await page.locator(".changeset button.primary", { hasText: "Keep" }).click();
+rmSync(join(ROOT, "projects/e2e-mcp-2"), { recursive: true, force: true });
+
 // on the Projects screen there is no open project: say so, and refuse edits
 await page.locator(".topbar button", { hasText: "Projects" }).click();
 await page.waitForSelector("[data-testid=home]");

@@ -56,8 +56,18 @@ function blurFilter(ctx: Ctx, amount: number): string {
   return `url(#${id})`;
 }
 
+const GENERIC_FAMILIES = /^(serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-sans-serif|ui-serif|ui-monospace|ui-rounded)$/i;
+/**
+ * The family list with a sans-serif fallback: a font that is not installed then
+ * falls back to a sans face instead of the browser's default serif.
+ */
+export function withFallback(family: string): string {
+  const parts = family.split(",").map((s) => s.trim()).filter(Boolean);
+  return parts.some((s) => GENERIC_FAMILIES.test(s)) ? family : [...parts, "sans-serif"].join(", ");
+}
+
 function fontString(c: { italic: boolean; weight: number; size: number; family: string }) {
-  return `${c.italic ? "italic " : ""}${c.weight} ${c.size}px ${c.family}`;
+  return `${c.italic ? "italic " : ""}${c.weight} ${c.size}px ${withFallback(c.family)}`;
 }
 
 function textContent(ctx: Ctx, L: ResolvedLayer): VNode[] {
@@ -67,7 +77,7 @@ function textContent(ctx: Ctx, L: ResolvedLayer): VNode[] {
   const lh = c.size * c.lineHeight;
   const anchor = c.align === "left" ? "start" : c.align === "right" ? "end" : "middle";
   const common = {
-    "font-family": c.family,
+    "font-family": withFallback(c.family),
     "font-size": num(c.size),
     "font-weight": c.weight,
     "font-style": c.italic ? "italic" : "normal",

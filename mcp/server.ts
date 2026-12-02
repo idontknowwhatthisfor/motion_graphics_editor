@@ -11,14 +11,14 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { bridgeInfoFile } from "../scripts/bridge";
 import { ROOT } from "../scripts/lib/node-export";
-import { closeFrames, contactSheet, renderFrames } from "./frames";
+import { checkFonts, closeFrames, contactSheet, measureLayers, renderFrames } from "./frames";
 import { BridgePort } from "./port";
 import { registerPrompts } from "./prompts";
 import { registerResources, registerTools, SERVER_INSTRUCTIONS } from "./tools";
 
 const port = new BridgePort(bridgeInfoFile(ROOT));
 const server = new McpServer({ name: "motion-graphics-editor", version: "0.3.0" }, { instructions: SERVER_INSTRUCTIONS });
-registerTools(server, port, renderFrames, contactSheet);
+registerTools(server, port, renderFrames, contactSheet, { measure: measureLayers, fonts: checkFonts });
 registerResources(server, port);
 registerPrompts(server);
 

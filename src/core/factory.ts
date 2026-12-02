@@ -103,20 +103,30 @@ function common(comp: Pick<Composition, "width" | "height" | "duration">, o: Lay
   };
 }
 
-export function makeGeometry(kind: Geometry["kind"], size: Vec2 = [400, 200]): Geometry {
-  if (kind === "rect") return { id: newId("geo"), kind, position: prop<Vec2>([0, 0]), size: prop(size), roundness: prop(0) };
+export function makeGeometry(kind: Geometry["kind"], size: Vec2 = [400, 200], roundness = 0): Geometry {
+  if (kind === "rect") return { id: newId("geo"), kind, position: prop<Vec2>([0, 0]), size: prop(size), roundness: prop(roundness) };
   if (kind === "ellipse") return { id: newId("geo"), kind, position: prop<Vec2>([0, 0]), size: prop(size) };
   return { id: newId("geo"), kind, path: prop({ closed: false, points: [] }) };
 }
 
 export interface MakeLayerOpts extends LayerOpts {
+  /** Shape fill, solid colour or text colour. */
   color?: string;
   text?: string;
   fontSize?: number;
   fontFamily?: string;
   fontWeight?: number;
+  /** Text alignment around the position (default centre). */
+  align?: "left" | "center" | "right";
   shape?: Geometry["kind"];
   size?: Vec2;
+  /** Rectangle corner radius in px. */
+  roundness?: number;
+  /** Shapes: turns the stroke on with this colour (and strokeWidth, default 4). */
+  strokeColor?: string;
+  strokeWidth?: number;
+  /** Shapes: false for an outline only (e.g. a ring). */
+  fill?: boolean;
   assetId?: string;
   /** precomp: the nested composition id. */
   compId?: string;
@@ -136,13 +146,13 @@ export function makeLayer(type: LayerType, comp: Pick<Composition, "width" | "he
       const l: ShapeLayer = {
         ...common(comp, o, "Shape"),
         type,
-        geometry: [makeGeometry(o.shape ?? "rect", o.size ?? [400, 200])],
+        geometry: [makeGeometry(o.shape ?? "rect", o.size ?? [400, 200], o.roundness ?? 0)],
         combine: "merge",
-        fill: { enabled: true, paint: solidPaint(o.color ?? "#f97316"), opacity: prop(100) },
+        fill: { enabled: o.fill ?? true, paint: solidPaint(o.color ?? "#f97316"), opacity: prop(100) },
         stroke: {
-          enabled: false,
-          paint: solidPaint("#ffffff"),
-          width: prop(4),
+          enabled: o.strokeColor !== undefined || o.strokeWidth !== undefined,
+          paint: solidPaint(o.strokeColor ?? "#ffffff"),
+          width: prop(o.strokeWidth ?? 4),
           opacity: prop(100),
           lineCap: "round",
           lineJoin: "round",
@@ -163,7 +173,7 @@ export function makeLayer(type: LayerType, comp: Pick<Composition, "width" | "he
           size: prop(o.fontSize ?? 96),
           tracking: prop(0),
           lineHeight: 1.2,
-          align: "center",
+          align: o.align ?? "center",
           fill: prop(o.color ?? "#ffffff"),
         },
         animators: [],
@@ -204,6 +214,12 @@ export function makeLayer(type: LayerType, comp: Pick<Composition, "width" | "he
     }
   }
 }
+
+/** Every option makeLayer understands; layer.add refuses others instead of dropping them. */
+export const MAKE_LAYER_OPTS = [
+  "id", "name", "position", "inPoint", "outPoint", "color", "text", "fontSize", "fontFamily", "fontWeight", "align",
+  "shape", "size", "roundness", "strokeColor", "strokeWidth", "fill", "assetId", "compId", "width", "height",
+] as const;
 
 /** Repeater defaults (ED-09): three copies in a row, 100 px apart. */
 export function makeRepeater(): Repeater {

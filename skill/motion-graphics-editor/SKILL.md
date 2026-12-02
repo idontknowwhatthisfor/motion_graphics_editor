@@ -18,9 +18,19 @@ transparent overlay for DaVinci Resolve.
    selection: pass `"selected"` as a layer id, or call `get_selection`.
 3. `begin_change_set` with a short name ("Punchier title entrance").
 4. Make the edits. For more than a handful, use `batch` (one atomic edit).
+   Give creating commands a `ref` and use `"$ref"` later in the same batch
+   (also inside paths: `effects.$glow.radius`), so a whole card with its
+   effects and values is one call. A command that names a layer finds the
+   layer's comp by itself; pass `compId` only for new layers and comp
+   settings. Unknown fields are errors, so a typo never gets dropped quietly.
 5. Look before you hand over: `render_contact_sheet` for motion over time,
    `render_frame` for one moment. Fix what you see.
-6. `submit_change_set`. Tell kp what changed in one or two sentences.
+6. `submit_change_set`. Tell kp what changed in one or two sentences. If the
+   result says it was kept at once, the project is set to Auto-keep; say so.
+
+If kp opens another project while you work, edits and renders are refused
+with a notice. `get_project` with `open: "<name>"` switches back (it lists
+the project names).
 
 Exports need kp's approval in the editor. Use `export_start` with
 `wait: true` to report progress; cancelling the call cancels the export.
@@ -46,7 +56,19 @@ Exports need kp's approval in the editor. Use `export_start` with
 - Rotation in degrees. Scale and opacity in percent (100 = full).
 - Colours as `#rrggbb` or `#rrggbbaa`.
 - Shapes are centred on their position. Text sits on its baseline at its
-  position.
+  position, centred on it unless `align` is `left` or `right` (set it in
+  `add_layer`, not afterwards).
+- Ellipse paths start at 12 o'clock and run clockwise, so trim end 0 → 100
+  fills a progress ring from the top. No flip or rotation needed.
+- A repeater with `rotation` and no `position` keeps its copies on one ring
+  (position starts at [0, 0]); with neither, copies sit 100 px apart in a row.
+
+## Fonts and sizes
+
+- Only installed fonts draw; `add_layer` warns when a family is missing and
+  lists installed ones. Missing fonts fall back to a sans-serif.
+- To size a plate to its text, `get_layer` with `measure: true` returns each
+  line's width in the real font, and the drawn bounds in comp pixels.
 
 ## Property paths
 

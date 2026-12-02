@@ -7,7 +7,7 @@ import { existsSync, readFileSync } from "node:fs";
 import WebSocket from "ws";
 import type { Command } from "../src/core/commands";
 import { Editor } from "../src/core/editor";
-import { NO_PROJECT_OPEN } from "../src/core/project-io";
+import { NO_PROJECT_OPEN, projectSwitched, SWITCH_BLOCKED } from "../src/core/project-io";
 import type { Project } from "../src/core/types";
 
 export interface EditorState {
@@ -25,8 +25,13 @@ export interface EditorState {
 
 export interface EditorPort {
   state(): Promise<EditorState>;
-  dispatch(commands: Command[], label?: string): Promise<{ results: unknown[]; changeSetId?: string }>;
+  /** `expectProject`: refuse unless this project is the one open (the user may have switched). */
+  dispatch(commands: Command[], label?: string, expectProject?: string): Promise<{ results: unknown[]; changeSetId?: string }>;
   beginChangeSet(name: string): Promise<{ changeSetId: string }>;
+  /** Project folders, most recently changed first. */
+  listProjects(): Promise<string[]>;
+  /** Save the open project and open another (the editor switches to it). */
+  openProject(name: string): Promise<void>;
   finishChangeSet(): Promise<{ changeSetId?: string; status: string }>;
   activity(action: string | null): Promise<void>;
   requestExport(p: { format: string; fps?: number; width?: number }): Promise<{ id: string; out: string }>;
@@ -53,6 +58,8 @@ export class LocalPort implements EditorPort {
   time = 0;
   exportApproved = false;
   constructor(public editor: Editor, public projectName = "test") {}
+  /** Other projects "on disk" for tests: name -> project. */
+  others = new Map<string, Project>();
   async state(): Promise<EditorState> {
     return {
       projectOpen: this.projectOpen,
@@ -66,8 +73,9 @@ export class LocalPort implements EditorPort {
       changeSets: this.editor.changeSets.map((c) => ({ id: c.id, name: c.name, status: c.status, edits: c.entries.length, layerIds: c.layerIds })),
     };
   }
-  async dispatch(commands: Command[], label?: string) {
+  async dispatch(commands: Command[], label?: string, expectProject?: string) {
     if (!this.projectOpen) throw new Error(NO_PROJECT_OPEN);
+    if (expectProject !== undefined && expectProject !== this.projectName) throw new Error(projectSwitched(expectProject, this.projectName));
     const r = this.editor.dispatch(commands, { source: "claude", label });
     if (!r.ok) throw new Error(r.error);
     return { results: r.results, changeSetId: r.changeSetId };
@@ -80,6 +88,20 @@ export class LocalPort implements EditorPort {
     const open = this.editor.openChangeSet;
     if (!open) return { status: "none" };
     return { changeSetId: open.id, status: this.editor.finishChangeSet(open.id)?.status ?? "empty" };
+  }
+  async listProjects() {
+    return [this.projectName, ...this.others.keys()];
+  }
+  async openProject(name: string) {
+    if (name === this.projectName && this.projectOpen) return;
+    if (this.editor.pendingChangeSets.length) throw new Error(SWITCH_BLOCKED);
+    const p = this.others.get(name);
+    if (!p) throw new Error(`No project named "${name}"`);
+    this.others.delete(name);
+    this.others.set(this.projectName, this.editor.project);
+    this.editor.load(p);
+    this.projectName = name;
+    this.projectOpen = true;
   }
   async activity() {}
   async requestExport() {
@@ -161,8 +183,14 @@ export class BridgePort implements EditorPort {
   state() {
     return this.call<EditorState>("getState");
   }
-  dispatch(commands: Command[], label?: string) {
-    return this.call<{ results: unknown[]; changeSetId?: string }>("dispatch", { commands, label });
+  dispatch(commands: Command[], label?: string, expectProject?: string) {
+    return this.call<{ results: unknown[]; changeSetId?: string }>("dispatch", { commands, label, expectProject });
+  }
+  listProjects() {
+    return this.call<string[]>("listProjects");
+  }
+  async openProject(name: string) {
+    await this.call("openProject", { name });
   }
   beginChangeSet(name: string) {
     return this.call<{ changeSetId: string }>("beginChangeSet", { name });

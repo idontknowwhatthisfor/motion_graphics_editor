@@ -11,7 +11,13 @@
  */
 
 export const PROJECT_FORMAT = "mge-project";
-export const PROJECT_FORMAT_VERSION = 1;
+/**
+ * 2: ellipses start at 12 o'clock and run clockwise (as in After Effects), so
+ * trim paths fill a progress ring from the top. Version 1 ellipses started at
+ * 9 o'clock counter-clockwise; migration marks them `legacyPath` so they look
+ * the same.
+ */
+export const PROJECT_FORMAT_VERSION = 2;
 
 export type Vec2 = [number, number];
 /** CSS hex colour, `#rrggbb` or `#rrggbbaa`. */
@@ -132,7 +138,14 @@ export type Paint =
 
 export type Geometry =
   | { id: string; kind: "rect"; position: Prop<Vec2>; size: Prop<Vec2>; roundness: Prop<number> }
-  | { id: string; kind: "ellipse"; position: Prop<Vec2>; size: Prop<Vec2> }
+  | {
+      id: string;
+      kind: "ellipse";
+      position: Prop<Vec2>;
+      size: Prop<Vec2>;
+      /** Format 1 ellipse: path starts at 9 o'clock and runs counter-clockwise (kept so old trims don't move). */
+      legacyPath?: boolean;
+    }
   | { id: string; kind: "path"; path: Prop<PathData> };
 
 /** How a shape layer's geometries combine (boolean operations, ED-08). */

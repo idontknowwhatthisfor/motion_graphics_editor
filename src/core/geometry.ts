@@ -83,10 +83,20 @@ export function rectToD(pos: Vec2, size: Vec2, r: number): string {
   );
 }
 
-export function ellipseToD(pos: Vec2, size: Vec2): string {
+/**
+ * Ellipse centred on `pos`. The path starts at 12 o'clock and runs clockwise,
+ * so a trim path from 0 to 100 fills a progress ring from the top (as in
+ * After Effects). `legacy` is the format-1 path: 9 o'clock, counter-clockwise.
+ */
+export function ellipseToD(pos: Vec2, size: Vec2, legacy = false): string {
   const rx = Math.abs(size[0]) / 2;
   const ry = Math.abs(size[1]) / 2;
   const [cx, cy] = pos;
+  if (!legacy)
+    return (
+      `M${f(cx)} ${f(cy - ry)}A${f(rx)} ${f(ry)} 0 1 1 ${f(cx)} ${f(cy + ry)}` +
+      `A${f(rx)} ${f(ry)} 0 1 1 ${f(cx)} ${f(cy - ry)}Z`
+    );
   return (
     `M${f(cx - rx)} ${f(cy)}A${f(rx)} ${f(ry)} 0 1 0 ${f(cx + rx)} ${f(cy)}` +
     `A${f(rx)} ${f(ry)} 0 1 0 ${f(cx - rx)} ${f(cy)}Z`

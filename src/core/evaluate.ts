@@ -342,7 +342,7 @@ function resolveContent(layer: Layer, t: number, assets: Map<string, Asset>, ass
           const r = valueAt(g.roundness, t);
           return rectToD(valueAt(g.position, t), grow(valueAt(g.size, t)), off && (join === "round" || r > 0) ? Math.max(0, r + off) : r);
         }
-        if (g.kind === "ellipse") return ellipseToD(valueAt(g.position, t), grow(valueAt(g.size, t)));
+        if (g.kind === "ellipse") return ellipseToD(valueAt(g.position, t), grow(valueAt(g.size, t)), g.legacyPath);
         return off ? offsetPathD(valueAt(g.path, t), off, join) : pathToD(valueAt(g.path, t));
       });
       let repeats: { matrix: Mat; opacity: number }[] | null = null;

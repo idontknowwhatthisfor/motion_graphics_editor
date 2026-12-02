@@ -6,7 +6,7 @@
  * Each command mutates an Immer draft; the Editor (history.ts) records the
  * resulting patches for undo/redo and change sets.
  */
-import { makeComposition, makeEffect, makeGeometry, makeLayer, makeOffsetPath, makeRepeater, prop, type MakeLayerOpts } from "./factory";
+import { MAKE_LAYER_OPTS, makeComposition, makeEffect, makeGeometry, makeLayer, makeOffsetPath, makeRepeater, prop, type MakeLayerOpts } from "./factory";
 import { checkSyntax } from "./expressions";
 import { rectPath } from "./geometry";
 import { newId } from "./id";
@@ -40,12 +40,16 @@ type CompRef = { compId?: string };
 type LayerRef = CompRef & { layerId: string };
 type PropRef = LayerRef & { path: string };
 
+/** comp.create takes these inside `comp` or at the top level of the command. */
+type CompSettings = Partial<Pick<Composition, "id" | "name" | "width" | "height" | "fps" | "duration" | "background">>;
+const COMP_SETTING_KEYS = ["id", "name", "width", "height", "fps", "duration", "background"] as const;
+
 export type KeyframeInput = { t: number; v: AnimValue; ease?: Ease; spatialIn?: Vec2; spatialOut?: Vec2 };
 
 export type Command =
   | { type: "project.rename"; name: string }
   | { type: "project.setPermissionMode"; mode: PermissionMode }
-  | { type: "comp.create"; comp?: Partial<Omit<Composition, "layers" | "markers">>; activate?: boolean }
+  | ({ type: "comp.create"; comp?: CompSettings; activate?: boolean } & CompSettings)
   | ({ type: "comp.update"; name?: string; fps?: number; duration?: number; background?: string | null } & CompRef)
   | ({ type: "comp.resize"; width: number; height: number; mode: "scaleToFit" | "keepLayout" } & CompRef)
   | ({ type: "comp.duplicate"; name?: string; newId?: string; activate?: boolean } & CompRef)
@@ -82,7 +86,13 @@ export type Command =
   | ({ type: "mask.remove"; maskId: string } & LayerRef)
   | ({ type: "geometry.add"; kind: Geometry["kind"]; size?: Vec2; id?: string } & LayerRef)
   | ({ type: "geometry.remove"; geometryId: string } & LayerRef)
-  | ({ type: "animator.add"; preset?: "fadeIn" | "slideUp" | "scaleIn" | "blank"; id?: string } & LayerRef)
+  | ({
+      type: "animator.add";
+      preset?: "fadeIn" | "slideUp" | "scaleIn" | "blank";
+      id?: string;
+      /** Build the text on: keyframes selector.start 0 -> 100 from `start` over `duration` s. */
+      reveal?: { start: number; duration: number; ease?: Ease };
+    } & LayerRef)
   | ({ type: "animator.remove"; animatorId: string } & LayerRef)
   | { type: "brand.set"; brand: BrandKit | null }
   | ({ type: "template.addField"; layerId: string; path: string; name: string; id?: string } & CompRef)
@@ -91,7 +101,7 @@ export type Command =
   | ({ type: "template.fill"; values: Record<string, unknown> } & CompRef)
   | ({ type: "layer.setVideoRole"; role: "video" | "reference" } & LayerRef)
   | ({ type: "prop.setExpression"; expression: string | null } & PropRef)
-  | ({ type: "shape.addOperator"; operator: "repeater" | "offsetPath" } & LayerRef)
+  | ({ type: "shape.addOperator"; operator: "repeater" | "offsetPath"; values?: Record<string, AnimValue> } & LayerRef)
   | ({ type: "shape.removeOperator"; operator: "repeater" | "offsetPath" } & LayerRef)
   | ({ type: "effect.add"; kind: EffectKind; index?: number; id?: string } & LayerRef)
   | ({ type: "effect.update"; effectId: string; enabled?: boolean; gradient?: "linear" | "radial"; toIndex?: number } & LayerRef)
@@ -111,7 +121,7 @@ export function getComp(p: Project, compId?: string): Composition {
 }
 export function getLayer(c: Composition, layerId: string): Layer {
   const l = c.layers.find((x) => x.id === layerId);
-  if (!l) throw new CommandError(`Layer not found: ${layerId}`);
+  if (!l) throw new CommandError(`Layer not found in composition "${c.name}" (${c.id}): ${layerId}`);
   return l;
 }
 function needProp(l: Layer, path: string) {
@@ -183,14 +193,29 @@ const PATCHABLE_LAYER_KEYS = new Set([
  * Deep-merge plain objects; arrays and primitives replace. An object whose
  * `kind` differs from the current one (e.g. solid -> linear paint) replaces it.
  */
-function deepMerge(target: Record<string, unknown>, patch: Record<string, unknown>) {
+function deepMerge(target: Record<string, unknown>, patch: Record<string, unknown>, path = "") {
   for (const [k, v] of Object.entries(patch)) {
     const cur = target[k];
+    const here = path ? `${path}.${k}` : k;
+    // An animatable value (a Prop) given as a plain value sets the value, so
+    // {stroke: {paint: {color: "#fff"}}} works instead of breaking the Prop.
+    if (isPropLike(cur) && !(v && typeof v === "object" && !Array.isArray(v))) {
+      const pr = cur as { value: AnimValue; keyframes?: Keyframe[] };
+      checkValueType(pr.value, v as AnimValue, here);
+      if (pr.keyframes?.length) throw new CommandError(`${here} is animated; use prop.set with t (or prop.setKeyframes) instead`);
+      pr.value = v as AnimValue;
+      continue;
+    }
+    if (isPropLike(cur) && v && typeof v === "object" && !Array.isArray(v) && !("value" in v) && !("keyframes" in v) && !("expression" in v))
+      throw new CommandError(`${here} is an animatable value: pass a value like "#ff8800", 12 or [x, y] (or use prop.set)`);
     const sameKind = !(v && typeof v === "object" && "kind" in v && cur && typeof cur === "object" && (cur as { kind?: unknown }).kind !== (v as { kind?: unknown }).kind);
     if (sameKind && v && typeof v === "object" && !Array.isArray(v) && cur && typeof cur === "object" && !Array.isArray(cur))
-      deepMerge(cur as Record<string, unknown>, v as Record<string, unknown>);
+      deepMerge(cur as Record<string, unknown>, v as Record<string, unknown>, here);
     else target[k] = v as unknown;
   }
+}
+function isPropLike(x: unknown): boolean {
+  return !!x && typeof x === "object" && !Array.isArray(x) && "value" in x && Object.keys(x).every((k) => k === "value" || k === "keyframes" || k === "expression");
 }
 
 function wouldCycle(c: Composition, layerId: string, parentId: string | null): boolean {
@@ -215,8 +240,27 @@ export function compContains(p: Project, fromId: string, targetId: string, seen 
   return c.layers.some((l) => l.type === "precomp" && compContains(p, l.compId, targetId, seen));
 }
 function checkPrecomp(p: Project, host: Composition, compId: string) {
+  if (!compId) throw new CommandError("A nested comp layer needs the id of the composition to nest (opts.compId, or nestedCompId)");
   if (!p.compositions.some((c) => c.id === compId)) throw new CommandError(`Composition not found: ${compId}`);
   if (compContains(p, compId, host.id)) throw new CommandError("Nesting this composition would create a loop");
+}
+
+/** layer.add options: unknown keys are refused (not silently dropped), values checked. */
+function checkLayerOpts(type: LayerType, raw: MakeLayerOpts & { id?: string; nestedCompId?: string }): MakeLayerOpts & { id?: string } {
+  const o = { ...raw };
+  if (o.nestedCompId !== undefined) {
+    if (type !== "precomp") throw new CommandError("nestedCompId only applies to precomp layers");
+    o.compId ??= o.nestedCompId;
+    delete o.nestedCompId;
+  }
+  for (const k of Object.keys(o))
+    if (!(MAKE_LAYER_OPTS as readonly string[]).includes(k)) throw new CommandError(`layer.add does not know the option "${k}". Options: ${MAKE_LAYER_OPTS.join(", ")}`);
+  for (const k of ["color", "strokeColor"] as const) if (o[k] !== undefined) checkValueType("#000000", o[k]!, k);
+  for (const k of ["roundness", "strokeWidth", "fontSize", "fontWeight", "width", "height", "inPoint", "outPoint"] as const)
+    if (o[k] !== undefined) finite(o[k], k);
+  if (o.align !== undefined && !["left", "center", "right"].includes(o.align)) throw new CommandError("align must be left, center or right");
+  if (o.roundness !== undefined && o.shape === "ellipse") throw new CommandError("roundness applies to rect shapes");
+  return o;
 }
 
 function cloneWithNewIds<T>(x: T): T {
@@ -280,8 +324,13 @@ export function applyCommand(p: Project, cmd: Command): unknown {
       return;
 
     case "comp.create": {
-      const c = makeComposition(cmd.comp ?? {});
-      if (cmd.comp?.id && p.compositions.some((x) => x.id === cmd.comp!.id)) throw new CommandError("Composition id exists");
+      // Settings may sit inside `comp` or on the command itself; both are honoured.
+      const settings: CompSettings = { ...(cmd.comp ?? {}) };
+      for (const k of COMP_SETTING_KEYS) if (cmd[k] !== undefined) (settings as Record<string, unknown>)[k] = cmd[k];
+      for (const k of Object.keys(cmd.comp ?? {}))
+        if (!(COMP_SETTING_KEYS as readonly string[]).includes(k)) throw new CommandError(`comp.create does not know "${k}" (use ${COMP_SETTING_KEYS.join(", ")})`);
+      const c = makeComposition(settings);
+      if (settings.id && p.compositions.some((x) => x.id === settings.id)) throw new CommandError("Composition id exists");
       validateCompNumbers(c);
       p.compositions.push(c);
       if (cmd.activate !== false) p.activeCompId = c.id;
@@ -365,8 +414,10 @@ export function applyCommand(p: Project, cmd: Command): unknown {
         if (c.layers.some((l) => l.id === layer.id)) throw new CommandError(`Layer id exists: ${layer.id}`);
       } else {
         if (!cmd.layerType) throw new CommandError("layer.add needs layerType or layer");
-        layer = makeLayer(cmd.layerType, c, cmd.opts ?? {});
-        if (cmd.opts && (cmd.opts as { id?: string }).id) layer.id = (cmd.opts as { id?: string }).id!;
+        const opts = checkLayerOpts(cmd.layerType, cmd.opts ?? {});
+        layer = makeLayer(cmd.layerType, c, opts);
+        if (opts.id) layer.id = opts.id;
+        if (c.layers.some((l) => l.id === layer.id)) throw new CommandError(`Layer id exists: ${layer.id}`);
       }
       if ("assetId" in layer && !p.assets.some((a) => a.id === layer.assetId))
         throw new CommandError(`Asset not found: ${(layer as { assetId: string }).assetId}`);
@@ -665,6 +716,16 @@ export function applyCommand(p: Project, cmd: Command): unknown {
       const l = getLayer(getComp(p, cmd.compId), cmd.layerId);
       if (l.type !== "text") throw new CommandError("Text animators need a text layer");
       const a = animatorPreset(cmd.preset ?? "fadeIn", cmd.id);
+      if (l.animators.some((x) => x.id === a.id)) throw new CommandError(`Animator id exists: ${a.id}`);
+      if (cmd.reveal) {
+        const start = finite(cmd.reveal.start, "reveal.start");
+        const dur = finite(cmd.reveal.duration, "reveal.duration");
+        if (!(dur > 0)) throw new CommandError("reveal.duration must be more than 0");
+        a.selector.start.keyframes = [
+          { id: newId("kf"), t: start, v: 0, ease: cmd.reveal.ease ?? { kind: "linear" } },
+          { id: newId("kf"), t: start + dur, v: 100, ease: { kind: "linear" } },
+        ];
+      }
       l.animators.push(a);
       return { animatorId: a.id };
     }
@@ -794,9 +855,31 @@ export function applyCommand(p: Project, cmd: Command): unknown {
       const l = getLayer(getComp(p, cmd.compId), cmd.layerId);
       if (l.type !== "shape") throw new CommandError("Repeaters and offset paths need a shape layer");
       if (cmd.operator !== "repeater" && cmd.operator !== "offsetPath") throw new CommandError(`Unknown operator: ${cmd.operator}`);
-      if (cmd.type === "shape.removeOperator") delete l[cmd.operator];
-      else if (cmd.operator === "repeater") l.repeater ??= makeRepeater();
-      else l.offsetPath ??= makeOffsetPath();
+      if (cmd.type === "shape.removeOperator") {
+        delete l[cmd.operator];
+        return;
+      }
+      const values = cmd.values ?? {};
+      if (cmd.operator === "repeater") {
+        const fresh = !l.repeater;
+        l.repeater ??= makeRepeater();
+        // The 100 px default step makes a row. A rotation means a ring around the
+        // anchor, where that step would scatter the copies, so it starts at 0.
+        if (fresh && values.rotation !== undefined && values.position === undefined) l.repeater.position.value = [0, 0];
+      } else l.offsetPath ??= makeOffsetPath();
+      const op = l[cmd.operator] as unknown as Record<string, unknown>;
+      for (const [k, v] of Object.entries(values)) {
+        if (k === "join") {
+          if (cmd.operator !== "offsetPath" || (v !== "round" && v !== "miter")) throw new CommandError("join is round or miter (offsetPath only)");
+          (op as { join: string }).join = v;
+          continue;
+        }
+        const pr = op[k] as { value: AnimValue; keyframes?: Keyframe[] } | undefined;
+        if (!isPropLike(pr)) throw new CommandError(`${cmd.operator} has no value "${k}" (${Object.keys(op).filter((x) => isPropLike(op[x])).join(", ")})`);
+        checkValueType(pr!.value, v, `${cmd.operator}.${k}`);
+        if (pr!.keyframes?.length) throw new CommandError(`${cmd.operator}.${k} is animated; use prop.set with t`);
+        pr!.value = v;
+      }
       return;
     }
     case "effect.add": {
