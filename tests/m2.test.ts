@@ -198,3 +198,19 @@ describe("video and audio layers (ED-14, ED-23)", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 });
+
+describe("MP4 export", () => {
+  it("has square pixels, so players do not squeeze it to 4:3", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mge-sar-"));
+    try {
+      const out = join(dir, "a.mp4");
+      const png = spawnSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "color=red:s=320x180:r=10:d=0.3", "-f", "image2pipe", "-c:v", "png", "-"]).stdout;
+      const r = spawnSync("ffmpeg", ffmpegArgs("mp4", 10, out), { input: png });
+      expect(r.status, String(r.stderr)).toBe(0);
+      const p = spawnSync("ffprobe", ["-v", "error", "-select_streams", "v", "-show_entries", "stream=width,height,sample_aspect_ratio", "-of", "csv=p=0", out]);
+      expect(String(p.stdout).trim()).toBe("320,180,1:1");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
