@@ -202,3 +202,9 @@ button.danger { border-color: var(--danger); color: #fecaca; }
 .waveform polygon { fill: rgba(255,255,255,.55); }
 .bar.t-audio { background: #0f766e; }
 .bar.t-video { background: #7c3aed; }
+
+.crash { height: 100%; display: flex; flex-direction: column; justify-content: center; gap: 10px; max-width: 640px; margin: 0 auto; padding: 24px; font-size: 13px; }
+.crash h1 { font-size: 18px; margin: 0; }
+.crash p { margin: 0; }
+.crash pre { margin: 0; padding: 8px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; white-space: pre-wrap; max-height: 160px; overflow: auto; }
+.crash .row { flex-wrap: wrap; }

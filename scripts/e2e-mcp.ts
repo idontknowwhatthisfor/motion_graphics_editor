@@ -5,12 +5,14 @@
  */
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createServer } from "vite";
 import { launchBrowser, probe, ROOT } from "./lib/node-export";
+import { makeLayer } from "../src/core/factory";
 import { serializeProject } from "../src/core/project-io";
 import { lowerThirdProject } from "../src/core/samples";
+import type { ShapeLayer } from "../src/core/types";
 
 const out = join(ROOT, "renders/e2e");
 mkdirSync(out, { recursive: true });
@@ -152,6 +154,40 @@ const none = await data("get_project");
 check(none.projectOpen === false && /No project is open/.test(none.message) && !none.compositions, "get_project says no project is open on the Projects screen");
 const refused = await call("add_layer", { type: "shape" }).then(() => "", (e: Error) => e.message);
 check(/No project is open/.test(refused), "edits are refused while no project is open");
+
+// A project the renderer cannot draw (a path point without handles): an error
+// screen instead of an empty window, still saving, and back after a fix.
+const calm = errors.length;
+const badFile = join(ROOT, "projects/e2e-mcp-bad/project.json");
+rmSync(join(ROOT, "projects/e2e-mcp-bad"), { recursive: true, force: true });
+const bad = structuredClone(lowerThirdProject());
+const badComp = bad.compositions[0];
+const badLayer = makeLayer("shape", badComp, { name: "Broken", shape: "path" }) as ShapeLayer;
+badLayer.geometry[0] = { id: "g", kind: "path", path: { value: { closed: true, points: [{ p: [0, 0] }, { p: [50, 50] }] as never } } };
+badComp.layers.unshift(badLayer);
+await fetch(`${url}api/project?name=e2e-mcp-bad`, { method: "PUT", body: serializeProject(bad) });
+await page.reload();
+await page.waitForSelector("[data-testid=home]");
+await page.locator(".card[data-project=e2e-mcp-bad]").click();
+check(await page.waitForSelector("[data-testid=crash]", { timeout: 5000 }).then(() => true, () => false), "a project that cannot be drawn shows the error screen, not an empty window");
+await page.screenshot({ path: join(out, "crash-screen.png") });
+await page.locator(".crash button", { hasText: "Projects" }).click();
+check(await page.waitForSelector("[data-testid=home]", { timeout: 5000 }).then(() => true, () => false), "Projects leaves the error screen");
+await page.locator(".card[data-project=e2e-mcp-bad]").click();
+await page.waitForSelector("[data-testid=crash]");
+await data("get_project", { open: "e2e-mcp-bad" });
+await data("begin_change_set", { name: "Repair" });
+await data("add_marker", { time: 1, label: "while crashed" });
+await page.waitForTimeout(6500); // longer than the 5 s autosave
+check(readFileSync(badFile, "utf8").includes("while crashed") && (await page.locator("[data-testid=crash]").count()) === 1, "edits are still saved while the error screen is up");
+const pathRefused = await call("batch", { commands: [{ type: "prop.set", layerId: badLayer.id, path: "geometry.g.path", value: { closed: true, points: [{ p: [0, 0] }] } }] }).then(() => "", (e: Error) => e.message);
+check(/point 1 needs "in"/.test(pathRefused), "batch refuses a path point without handles and says what is missing");
+const corner = (p: number[]) => ({ p, in: [0, 0], out: [0, 0] });
+await call("batch", { commands: [{ type: "prop.set", layerId: badLayer.id, path: "geometry.g.path", value: { closed: true, points: [corner([0, 0]), corner([50, 50]), corner([0, 50])] } }] });
+check(await page.waitForSelector("[data-testid=viewer] svg [data-layer]", { state: "attached", timeout: 5000 }).then(() => true, () => false), "fixing the shape brings the editor back by itself");
+check((await data("get_project")).project === "e2e-mcp-bad", "Claude is still connected after the crash");
+errors.length = calm; // the crashes above were on purpose
+rmSync(join(ROOT, "projects/e2e-mcp-bad"), { recursive: true, force: true });
 
 check(errors.length === 0, `no browser errors ${errors.join(" | ")}`);
 rmSync(join(ROOT, "projects/e2e-mcp"), { recursive: true, force: true });

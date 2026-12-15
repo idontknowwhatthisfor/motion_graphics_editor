@@ -208,6 +208,15 @@ renders are refused until get_project `open` (bridge openProject; refused
 while a change set waits) or begin_change_set. submit_change_set explains
 Auto-keep.
 
+Malformed values (Dec 2026, tests/validate.test.ts): a path point without
+in/out passed `batch`, the renderer threw and React left an empty window with
+autosave gone. src/core/validate.ts now checks every value, easing and whole
+layer (against the factory defaults) inside applyCommand; add new Props to
+makeLayer/makeEffect and they are covered. src/ui/CrashScreen.tsx wraps App:
+if drawing still fails it shows the error, keeps saving (autosave and
+flush-save), and retries after every project change. Old files may hold paths
+under unknown geometry kinds; they draw as paths and stay editable.
+
 Milestone 2 (P1) is complete. Then, in PRD order:
 1. Resolve-ready export polish and Gate 1 (kp finishes a 15 s overlay by hand).
 2. Mask path and gradient handles in the viewer; local font list.

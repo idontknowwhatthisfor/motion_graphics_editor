@@ -104,7 +104,11 @@ const handlers: Record<string, Handler> = {
   },
 };
 
+let started = false;
+/** Runs once per window: the connection outlives a crash of the interface (see CrashScreen.tsx). */
 export function startBridge() {
+  if (started) return;
+  started = true;
   let retry = 1000;
   const connect = async () => {
     let token: string | null = null;

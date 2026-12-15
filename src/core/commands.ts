@@ -12,6 +12,7 @@ import { rectPath } from "./geometry";
 import { newId } from "./id";
 import { valueAt } from "./interpolate";
 import { forEachProp, getProp } from "./props";
+import { checkEase, checkKeyframeExtras, checkLayer, checkValueType, checkVec2, CommandError } from "./validate";
 import type {
   AnimValue,
   Asset,
@@ -33,7 +34,7 @@ import type {
   Vec2,
 } from "./types";
 
-export class CommandError extends Error {}
+export { CommandError };
 
 // ---------- command shapes ----------
 type CompRef = { compId?: string };
@@ -132,18 +133,6 @@ function needProp(l: Layer, path: string) {
 function finite(n: unknown, what: string): number {
   if (typeof n !== "number" || !Number.isFinite(n)) throw new CommandError(`${what} must be a finite number`);
   return n;
-}
-
-/** Check that a new value has the same kind as the property's current value. */
-function checkValueType(current: AnimValue, v: AnimValue, path: string) {
-  const kind = (x: AnimValue) =>
-    typeof x === "number" ? "number" : typeof x === "string" ? "color" : Array.isArray(x) ? "vec2" : "path";
-  if (kind(current) !== kind(v)) throw new CommandError(`Value for ${path} must be a ${kind(current)}, got ${kind(v)}`);
-  if (Array.isArray(v) && (v.length !== 2 || !v.every((n) => Number.isFinite(n))))
-    throw new CommandError(`Value for ${path} must be [x, y]`);
-  if (typeof v === "number" && !Number.isFinite(v)) throw new CommandError(`Value for ${path} must be finite`);
-  if (typeof v === "string" && !/^#([0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(v))
-    throw new CommandError(`Colour for ${path} must be #rrggbb or #rrggbbaa`);
 }
 
 const TIME_EPS = 1e-6;
@@ -246,6 +235,10 @@ function checkPrecomp(p: Project, host: Composition, compId: string) {
 }
 
 /** layer.add options: unknown keys are refused (not silently dropped), values checked. */
+function checkGeometryKind(kind: unknown) {
+  if (kind !== "rect" && kind !== "ellipse" && kind !== "path") throw new CommandError(`Unknown geometry kind: ${String(kind)} (use rect, ellipse or path)`);
+}
+
 function checkLayerOpts(type: LayerType, raw: MakeLayerOpts & { id?: string; nestedCompId?: string }): MakeLayerOpts & { id?: string } {
   const o = { ...raw };
   if (o.nestedCompId !== undefined) {
@@ -258,6 +251,8 @@ function checkLayerOpts(type: LayerType, raw: MakeLayerOpts & { id?: string; nes
   for (const k of ["color", "strokeColor"] as const) if (o[k] !== undefined) checkValueType("#000000", o[k]!, k);
   for (const k of ["roundness", "strokeWidth", "fontSize", "fontWeight", "width", "height", "inPoint", "outPoint"] as const)
     if (o[k] !== undefined) finite(o[k], k);
+  for (const k of ["position", "size"] as const) if (o[k] !== undefined) checkVec2(o[k], k);
+  if (o.shape !== undefined) checkGeometryKind(o.shape);
   if (o.align !== undefined && !["left", "center", "right"].includes(o.align)) throw new CommandError("align must be left, center or right");
   if (o.roundness !== undefined && o.shape === "ellipse") throw new CommandError("roundness applies to rect shapes");
   return o;
@@ -429,6 +424,7 @@ export function applyCommand(p: Project, cmd: Command): unknown {
           if (!cmd.opts?.name) layer.name = child.name;
         }
       }
+      checkLayer(layer);
       const idx = Math.max(0, Math.min(c.layers.length, cmd.index ?? 0));
       c.layers.splice(idx, 0, layer);
       return { layerId: layer.id };
@@ -470,6 +466,7 @@ export function applyCommand(p: Project, cmd: Command): unknown {
       }
       const before = { inPoint: l.inPoint, outPoint: l.outPoint, mediaOffset: "mediaOffset" in l ? l.mediaOffset : 0 };
       deepMerge(l as unknown as Record<string, unknown>, cmd.patch);
+      checkLayer(l);
       // Trimming the start cuts the footage/sound/nested comp instead of sliding it: the
       // source offset moves with the inPoint (as in layer.split) unless the patch sets the
       // offset itself. Media cannot start before its first frame, so that trim stops there.
@@ -571,6 +568,7 @@ export function applyCommand(p: Project, cmd: Command): unknown {
       for (const k of cmd.keyframes) {
         finite(k.t, "keyframe t");
         checkValueType(pr.value, k.v, cmd.path);
+        checkKeyframeExtras(k, cmd.path);
       }
       if (cmd.keyframes.length === 0) {
         if (pr.keyframes?.length) pr.value = pr.keyframes[0].v;
@@ -596,6 +594,7 @@ export function applyCommand(p: Project, cmd: Command): unknown {
       const t = finite(cmd.t, "t");
       const v = cmd.v ?? valueAt(pr, t);
       checkValueType(pr.value, v, cmd.path);
+      checkKeyframeExtras(cmd, cmd.path);
       return { keyframeId: upsertKeyframe(pr, t, v, cmd.ease) };
     }
     case "keyframe.remove": {
@@ -623,6 +622,7 @@ export function applyCommand(p: Project, cmd: Command): unknown {
       const pr = needProp(l, cmd.path);
       const k = pr.keyframes?.find((x) => x.id === cmd.keyframeId);
       if (!k) throw new CommandError(`Keyframe not found: ${cmd.keyframeId}`);
+      checkKeyframeExtras(cmd, cmd.path);
       if (cmd.v !== undefined) {
         checkValueType(pr.value, cmd.v, cmd.path);
         k.v = cmd.v;
@@ -637,6 +637,7 @@ export function applyCommand(p: Project, cmd: Command): unknown {
     case "keyframe.setEase": {
       const l = getLayer(getComp(p, cmd.compId), cmd.layerId);
       const pr = needProp(l, cmd.path);
+      checkEase(cmd.ease, cmd.path);
       const ids = cmd.keyframeIds ? new Set(cmd.keyframeIds) : null;
       pr.keyframes?.forEach((k) => (!ids || ids.has(k.id)) && (k.ease = { ...cmd.ease }));
       return;
@@ -684,12 +685,16 @@ export function applyCommand(p: Project, cmd: Command): unknown {
         feather: prop(0),
       };
       l.masks.push(m);
+      checkLayer(l);
       return { maskId: m.id };
     }
     case "mask.update": {
       const l = getLayer(getComp(p, cmd.compId), cmd.layerId);
       const m = l.masks.find((x) => x.id === cmd.maskId);
       if (!m) throw new CommandError("Mask not found");
+      for (const k of Object.keys(cmd.patch))
+        if (!["mode", "inverted", "name"].includes(k)) throw new CommandError(`Cannot patch "${k}" with mask.update; use prop.set for animatable values`);
+      if (cmd.patch.mode !== undefined && !["add", "subtract", "intersect"].includes(cmd.patch.mode)) throw new CommandError("Mask mode must be add, subtract or intersect");
       Object.assign(m, cmd.patch);
       return;
     }
@@ -701,6 +706,8 @@ export function applyCommand(p: Project, cmd: Command): unknown {
     case "geometry.add": {
       const l = getLayer(getComp(p, cmd.compId), cmd.layerId);
       if (l.type !== "shape") throw new CommandError("geometry.add needs a shape layer");
+      checkGeometryKind(cmd.kind);
+      if (cmd.size !== undefined) checkVec2(cmd.size, "size");
       const g = makeGeometry(cmd.kind, cmd.size);
       if (cmd.id) g.id = cmd.id;
       l.geometry.push(g);
@@ -727,6 +734,7 @@ export function applyCommand(p: Project, cmd: Command): unknown {
         ];
       }
       l.animators.push(a);
+      checkLayer(l);
       return { animatorId: a.id };
     }
     case "animator.remove": {
