@@ -697,6 +697,30 @@ export function Inspector() {
             <span className="plabel">Time offset s</span>
             <NumberField value={layer.timeOffset} step={0.1} onChange={(v) => upd(layer, { timeOffset: v })} />
           </div>
+          <div className="prow">
+            <span className="plabel">3D tilt</span>
+            <input type="checkbox" data-testid="perspective" title="Tilt this comp in 3D" checked={!!layer.perspective} onChange={(e) => upd(layer, { perspective: e.target.checked ? {} : null })} />
+          </div>
+          {layer.perspective && (
+            <>
+              <PropRow layer={layer} path="perspective.tiltX" label="Top away °" min={-85} max={85} />
+              <PropRow layer={layer} path="perspective.tiltY" label="Right away °" min={-85} max={85} />
+              <PropRow layer={layer} path="perspective.distance" label="Camera distance" min={100} />
+              <div className="muted small">Pivots on the anchor point. A smaller distance gives stronger depth.</div>
+              <div className="prow">
+                <span className="plabel">Lens blur</span>
+                <input type="checkbox" data-testid="dof" title="Blur what is nearer or farther than the focus" checked={!!layer.perspective.dof} onChange={(e) => upd(layer, { perspective: { dof: e.target.checked ? {} : null } })} />
+              </div>
+              {layer.perspective.dof && (
+                <>
+                  <PropRow layer={layer} path="perspective.dof.fStop" label="Aperture f/" min={0.5} step={0.1} />
+                  <PropRow layer={layer} path="perspective.dof.focus" label="Focus px" />
+                  <PropRow layer={layer} path="perspective.dof.sharpZone" label="Sharp zone px" min={0} />
+                  <div className="muted small">Lower f/ = more blur. Focus is px below the anchor point. Follows the Top away tilt.</div>
+                </>
+              )}
+            </>
+          )}
         </Section>
       )}
 

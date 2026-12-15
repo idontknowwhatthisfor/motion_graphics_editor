@@ -362,12 +362,36 @@ export interface AudioLayer extends LayerCommon {
   volume: Prop<number>;
 }
 
+/** Tilts a nested comp in 3D around its anchor point, like a sheet seen by a camera. */
+export interface Perspective {
+  /** Degrees: above 0 the top leans away and the bottom comes closer. */
+  tiltX: Prop<number>;
+  /** Degrees: above 0 the right side leans away. */
+  tiltY: Prop<number>;
+  /** Camera distance in px: smaller = stronger perspective. */
+  distance: Prop<number>;
+  /** Lens blur: parts of the tilted sheet nearer or farther than the focus go soft. */
+  dof?: DepthOfField | null;
+}
+
+/** Depth of field for tiltX (a sheet without tilt is all at one depth, so it stays sharp). */
+export interface DepthOfField {
+  /** Like a camera: 1.8 = strong blur, 16 = nearly all sharp. */
+  fStop: Prop<number>;
+  /** Where the lens focuses: px below (+) or above (-) the anchor point. */
+  focus: Prop<number>;
+  /** Px above and below the focus that stay fully sharp. */
+  sharpZone: Prop<number>;
+}
+
 /** Nested composition (ED-02). */
 export interface PrecompLayer extends LayerCommon {
   type: "precomp";
   compId: string;
   /** Seconds into the nested comp at this layer's inPoint. */
   timeOffset: number;
+  /** When present the comp is drawn tilted, and not clipped to its frame (so the tilt shows no gaps). */
+  perspective?: Perspective | null;
 }
 
 export type Layer =

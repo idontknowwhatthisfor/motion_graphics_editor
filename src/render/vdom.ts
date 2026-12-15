@@ -23,7 +23,7 @@ export function h(tag: string, key: string, attrs: Attrs = {}, children?: VNode[
 }
 
 function create(doc: Document, v: VNode): Element {
-  const el = v.tag === "video" ? doc.createElementNS(XHTML_NS, v.tag) : doc.createElementNS(SVG_NS, v.tag);
+  const el = v.tag === "video" || v.tag === "div" ? doc.createElementNS(XHTML_NS, v.tag) : doc.createElementNS(SVG_NS, v.tag);
   update(el, undefined, v);
   return el;
 }

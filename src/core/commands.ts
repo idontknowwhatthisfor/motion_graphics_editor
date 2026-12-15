@@ -6,7 +6,7 @@
  * Each command mutates an Immer draft; the Editor (history.ts) records the
  * resulting patches for undo/redo and change sets.
  */
-import { MAKE_LAYER_OPTS, makeComposition, makeEffect, makeGeometry, makeLayer, makeOffsetPath, makeRepeater, prop, type MakeLayerOpts } from "./factory";
+import { MAKE_LAYER_OPTS, makeComposition, makeDepthOfField, makeEffect, makeGeometry, makeLayer, makeOffsetPath, makePerspective, makeRepeater, prop, type MakeLayerOpts } from "./factory";
 import { checkSyntax } from "./expressions";
 import { rectPath } from "./geometry";
 import { newId } from "./id";
@@ -175,6 +175,7 @@ const PATCHABLE_LAYER_KEYS = new Set([
   "timeOffset",
   "repeater",
   "offsetPath",
+  "perspective",
   "linkId",
 ]);
 
@@ -458,6 +459,19 @@ export function applyCommand(p: Project, cmd: Command): unknown {
         if (l.type !== "precomp") throw new CommandError("compId and timeOffset only apply to nested comp layers");
         if ("compId" in cmd.patch) checkPrecomp(p, c, String(cmd.patch.compId));
         if ("timeOffset" in cmd.patch) finite(cmd.patch.timeOffset, "timeOffset");
+      }
+      if ("perspective" in cmd.patch) {
+        if (l.type !== "precomp") throw new CommandError("perspective only applies to nested comp layers; precompose the layers first");
+        const known = (x: unknown, keys: string[], what: string) => {
+          for (const k of Object.keys((x as object | null | undefined) ?? {}))
+            if (!keys.includes(k)) throw new CommandError(`Unknown ${what} setting "${k}". Use: ${keys.join(", ")}`);
+        };
+        const pv = cmd.patch.perspective as { dof?: unknown } | null;
+        known(pv, [...Object.keys(makePerspective()), "dof"], "perspective");
+        known(pv?.dof, Object.keys(makeDepthOfField()), "depth of field");
+        // Start from the defaults, so {tiltX: 20} or {dof: {}} alone is enough.
+        if (pv) l.perspective ??= makePerspective();
+        if (pv?.dof) l.perspective!.dof ??= makeDepthOfField();
       }
       if ("matte" in cmd.patch && cmd.patch.matte) {
         const m = cmd.patch.matte as { layerId: string };

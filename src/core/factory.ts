@@ -10,6 +10,8 @@ import type {
   AudioLayer,
   OffsetPath,
   Repeater,
+  DepthOfField,
+  Perspective,
   PrecompLayer,
   Effect,
   EffectKind,
@@ -237,6 +239,15 @@ export function makeRepeater(): Repeater {
 }
 export function makeOffsetPath(): OffsetPath {
   return { enabled: true, amount: prop(10), join: "round" };
+}
+
+/** Flat until tilted; the distance gives a natural lens for a 1080p frame. */
+export function makePerspective(): Perspective {
+  return { tiltX: prop(0), tiltY: prop(0), distance: prop(1800) };
+}
+
+export function makeDepthOfField(): DepthOfField {
+  return { fStop: prop(1.8), focus: prop(0), sharpZone: prop(150) };
 }
 
 /** A new effect with sensible defaults (ED-11). */

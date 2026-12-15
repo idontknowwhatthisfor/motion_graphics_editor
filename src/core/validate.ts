@@ -3,7 +3,7 @@
  * (a path point without handles makes it throw, which takes the editor's
  * viewer down with it), so nothing malformed may get past a command.
  */
-import { makeEffect, makeLayer, makeOffsetPath, makeRepeater } from "./factory";
+import { makeDepthOfField, makeEffect, makeLayer, makeOffsetPath, makePerspective, makeRepeater } from "./factory";
 import type { AnimValue, Ease, EffectKind, Layer } from "./types";
 
 export class CommandError extends Error {}
@@ -152,6 +152,10 @@ export function checkLayer(l: Layer) {
     });
     if (l.repeater) checkLike(l.repeater, makeRepeater() as unknown as Obj, "repeater");
     if (l.offsetPath) checkLike(l.offsetPath, makeOffsetPath() as unknown as Obj, "offsetPath");
+  }
+  if (l.type === "precomp" && l.perspective) {
+    checkLike(l.perspective, makePerspective() as unknown as Obj, "perspective");
+    if (l.perspective.dof) checkLike(l.perspective.dof, makeDepthOfField() as unknown as Obj, "perspective.dof");
   }
   if (l.type === "text") {
     if (l.style.stroke) {

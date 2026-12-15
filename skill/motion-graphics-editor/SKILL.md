@@ -77,8 +77,20 @@ Exports need kp's approval in the editor. Use `export_start` with
 `trim.start`, `trim.end`, `trim.offset`, `style.size`, `style.tracking`,
 `style.fill`, `geometry.<id>.size`, `geometry.<id>.position`,
 `geometry.<id>.roundness`, `animators.<id>.selector.start|end|offset`,
-`masks.<id>.path`, `effects.<id>.<param>`. `get_layer` lists every path on
+`masks.<id>.path`, `effects.<id>.<param>`, `perspective.tiltX|tiltY|distance`. `get_layer` lists every path on
 a layer.
+
+## 3D tilt
+
+Nested comps can tilt in real perspective: `update_layer` with
+`perspective: {tiltX: 20}` (top farther, bottom closer; `tiltY` > 0 = right side
+farther; smaller `distance` = stronger). It pivots on the layer's anchor and
+animates through `perspective.tiltX`. To tilt a whole scene, precompose its
+layers with their camera null, and leave vignettes outside. A tilted comp is not
+clipped to its frame, so give it artwork beyond the edges to avoid gaps.
+Camera lens blur: `perspective: {dof: {fStop: 1.8}}` softens what is nearer or
+farther than `dof.focus` (px below the anchor); `dof.sharpZone` (px) keeps the
+subject readable. Animate both per shot. It follows `tiltX` only.
 
 ## Motion conventions
 

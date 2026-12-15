@@ -223,6 +223,17 @@ in order for FFmpeg, with at most that many frames in memory. Measured on
 kp's Mac, ProRes 1080p: 30-layer test 47 s -> 31 s, +260 MB peak; PNG frames
 byte-identical to one page. `npm run export -- ... --pages n` overrides it.
 
+3D tilt (Dec 2026, kp asked; tests/perspective.test.ts): precomp layers take
+an optional `perspective {tiltX, tiltY, distance}` (layer.update patch; null
+removes). The renderer draws it as foreignObject > div with a CSS 3D transform
+> svg, since SVG transforms are flat; tilted comps are not clipped to their
+frame. Measured: no change in export time.
+Lens blur: `perspective.dof {fStop, focus, sharpZone}` (renderer `lensBlur`):
+one SVG filter, blur levels cross-faded by horizontal bands, following tiltX
+only. Chrome re-runs a filter input for every use, so the 8-tap aperture disc
+is the cost (Part 1 of bem-recovered, 36 frames at 1080p: 18 s -> 27 s; 16 taps
+was 45 s); plain Gaussian levels are nearly free.
+
 Milestone 2 (P1) is complete. Then, in PRD order:
 1. Resolve-ready export polish and Gate 1 (kp finishes a 15 s overlay by hand).
 2. Mask path and gradient handles in the viewer; local font list.

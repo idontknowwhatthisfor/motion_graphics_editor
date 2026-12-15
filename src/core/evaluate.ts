@@ -53,6 +53,15 @@ export interface CharState {
   blur: number;
 }
 
+export interface ResolvedPerspective {
+  tiltX: number;
+  tiltY: number;
+  distance: number;
+  /** The layer's anchor: the point that stays still while the sheet tilts. */
+  origin: Vec2;
+  dof: { fStop: number; focus: number; sharpZone: number } | null;
+}
+
 export type ResolvedContent =
   | { type: "solid"; color: Color; width: number; height: number }
   | {
@@ -92,7 +101,7 @@ export type ResolvedContent =
   /** Exported video; frameSrc is set when the exporter extracted stills. */
   | { type: "video"; src: string; width: number; height: number; mediaTime: number; frameSrc: string | null }
   | { type: "audio" }
-  | { type: "precomp"; width: number; height: number; scene: ResolvedScene | null };
+  | { type: "precomp"; width: number; height: number; scene: ResolvedScene | null; perspective: ResolvedPerspective | null };
 
 export type ResolvedEffect =
   | { kind: "blur"; amount: number }
@@ -294,14 +303,19 @@ function resolveContent(layer: Layer, t: number, assets: Map<string, Asset>, ass
   switch (layer.type) {
     case "precomp": {
       const child = project.compositions?.find((c) => c.id === layer.compId);
-      if (!child) return { type: "precomp", width: 100, height: 100, scene: null };
+      if (!child) return { type: "precomp", width: 100, height: 100, scene: null, perspective: null };
       const depth = (opts.depth ?? 0) + 1;
       const ct = t - layer.inPoint + layer.timeOffset;
       const scene =
         depth > MAX_NEST || ct < 0 || ct >= child.duration
           ? null
           : prefixScene(evaluateComposition(project, child, ct, { ...opts, depth }), layer.id);
-      return { type: "precomp", width: child.width, height: child.height, scene };
+      const pv = layer.perspective;
+      const perspective = pv
+        ? { tiltX: valueAt(pv.tiltX, t), tiltY: valueAt(pv.tiltY, t), distance: Math.max(100, valueAt(pv.distance, t)), origin: valueAt(layer.transform.anchor, t),
+            dof: pv.dof ? { fStop: Math.max(0.5, valueAt(pv.dof.fStop, t)), focus: valueAt(pv.dof.focus, t), sharpZone: Math.max(0, valueAt(pv.dof.sharpZone, t)) } : null }
+        : null;
+      return { type: "precomp", width: child.width, height: child.height, scene, perspective };
     }
     case "solid":
       return { type: "solid", color: valueAt(layer.color, t), width: layer.width, height: layer.height };

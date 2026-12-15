@@ -3,7 +3,7 @@
  * `render_frame` checks and the compiled HyperFrames export all run this same
  * code in Chromium, so preview pixels match export pixels.
  */
-import type { CharState, ResolvedLayer, ResolvedMask, ResolvedPaint, ResolvedScene } from "../core/evaluate";
+import type { CharState, ResolvedLayer, ResolvedMask, ResolvedPaint, ResolvedPerspective, ResolvedScene } from "../core/evaluate";
 import type { Mat } from "../core/geometry";
 import { h, patchChildren, SVG_NS, type VNode } from "./vdom";
 
@@ -217,6 +217,78 @@ function shapeContent(ctx: Ctx, L: ResolvedLayer): VNode[] {
   return out;
 }
 
+/** Blur radius in px per unit of (depth difference / distance), times the f-number. */
+const LENS = 300;
+/**
+ * The round aperture: eight taps on a ring, filled in by a small blur. Chrome
+ * repeats the blur for every tap, so each one costs export time (measured).
+ */
+const APERTURE = Array.from({ length: 8 }, (_, i) => [0.62 * Math.cos((i * Math.PI) / 4), 0.62 * Math.sin((i * Math.PI) / 4)] as const);
+
+/**
+ * Depth of field of a tilted sheet. For a plane turned around a horizontal
+ * axis the lens blur grows linearly with the screen distance from the focus
+ * line, so it is built from a few blur levels cross-faded by soft horizontal
+ * bands, all in one filter (the sheet itself is drawn once).
+ */
+function lensBlur(ctx: Ctx, key: string, m: Mat, H: number, pv: ResolvedPerspective): string | undefined {
+  if (!pv.dof) return undefined;
+  const { fStop, focus, sharpZone } = pv.dof;
+  const line = pv.origin[1] + focus;
+  const reach = Math.max(Math.abs(line), Math.abs(H - line)) - sharpZone;
+  const maxR = Math.min(80, ((LENS / fStop) * Math.abs(Math.tan((pv.tiltX * Math.PI) / 180)) * reach) / pv.distance);
+  if (!(reach > 1 && maxR > 0.4)) return undefined;
+  const det = m[0] * m[3] - m[1] * m[2];
+  if (Math.abs(det) < 1e-9) return undefined;
+  // Only what the composition's frame shows, seen from layer space, plus room
+  // for the blur to pull in pixels from outside it: a larger area is much slower.
+  const { width: FW, height: FH } = ctx.scene;
+  const corners = [[0, 0], [FW, 0], [0, FH], [FW, FH]].map(([x, y]) => {
+    const [dx, dy] = [x - m[4], y - m[5]];
+    return [(m[3] * dx - m[2] * dy) / det, (m[0] * dy - m[1] * dx) / det];
+  });
+  const pad = 2 * maxR + 4;
+  const x0 = Math.min(...corners.map((c) => c[0])) - pad;
+  const y0 = Math.min(...corners.map((c) => c[1])) - pad;
+  const x1 = Math.max(...corners.map((c) => c[0])) + pad;
+  const y1 = Math.max(...corners.map((c) => c[1])) + pad;
+  const box = { x: num(x0), width: num(x1 - x0) };
+  const id = `lens_${key}`;
+  const prims: VNode[] = [];
+  let n = 0;
+  const add = (tag: string, attrs: Record<string, string | number>, kids?: VNode[]) => {
+    const result = `d${n++}`;
+    prims.push(h(tag, result, { ...attrs, result }, kids));
+    return result;
+  };
+  const disc = (r: number): string => {
+    // Under a few px, or in the weaker levels, the shape of the aperture does not show.
+    if (r < 5 || r < maxR / 2) return add("feGaussianBlur", { in: "SourceGraphic", stdDeviation: num(r / 2) });
+    const soft = add("feGaussianBlur", { in: "SourceGraphic", stdDeviation: num(r * 0.24) });
+    let taps = APERTURE.map(([x, y]) => add("feOffset", { in: soft, dx: num(x * r), dy: num(y * r) }));
+    // Averaged in pairs, so 8-bit rounding does not add up to banding.
+    while (taps.length > 1)
+      taps = taps.filter((_, i) => i % 2 === 0).map((p, i) => add("feComposite", { in: p, in2: taps[2 * i + 1], operator: "arithmetic", k1: 0, k2: 0.5, k3: 0.5, k4: 0 }));
+    return taps[0];
+  };
+  let cur = "SourceGraphic";
+  let from = 0;
+  for (const to of [0.12, 0.3, 0.6, 1]) {
+    const mid = sharpZone + ((from + to) / 2) * reach;
+    const far = add("feFlood", { "flood-color": "#fff", ...box, y: num(Math.min(y0, line - mid - 1)), height: num(Math.max(1, line - mid - y0)) });
+    const near = add("feFlood", { "flood-color": "#fff", ...box, y: num(line + mid), height: num(Math.max(1, y1 - line - mid)) });
+    const both = add("feMerge", {}, [h("feMergeNode", "a", { in: far }), h("feMergeNode", "b", { in: near })]);
+    const band = add("feGaussianBlur", { in: both, stdDeviation: `0 ${num(((to - from) * reach) / 3.4)}` });
+    const keep = add("feComposite", { in: cur, in2: band, operator: "out" });
+    const soft = add("feComposite", { in: disc(to * maxR), in2: band, operator: "in" });
+    cur = add("feComposite", { in: keep, in2: soft, operator: "arithmetic", k1: 0, k2: 1, k3: 1, k4: 0 });
+    from = to;
+  }
+  // sRGB on purpose: linear light would bloom more, but at 8 bits it tints the darks.
+  ctx.defs.push(h("filter", id, { id, filterUnits: "userSpaceOnUse", ...box, y: num(y0), height: num(y1 - y0), "color-interpolation-filters": "sRGB" }, prims));
+  return `url(#${id})`;
+}
+
 function layerContent(ctx: Ctx, L: ResolvedLayer): VNode[] {
   const c = L.content;
   switch (c.type) {
@@ -251,6 +323,22 @@ function layerContent(ctx: Ctx, L: ResolvedLayer): VNode[] {
       return [];
     case "precomp": {
       if (!c.scene) return [];
+      if (c.perspective) {
+        // SVG transforms are flat, so a tilted comp goes through an HTML box with a CSS 3D transform.
+        const pv = c.perspective;
+        const at = { x: 0, y: 0, width: c.width, height: c.height, style: "overflow:visible" };
+        const o = `${num(pv.origin[0])}px ${num(pv.origin[1])}px`;
+        const tilt = `perspective(${num(pv.distance)}px) rotateX(${num(pv.tiltX)}deg) rotateY(${num(pv.tiltY)}deg)`;
+        const lens = lensBlur(ctx, safe(L.id), L.matrix, c.height, pv);
+        const sheet = [
+          h("foreignObject", "tilt", at, [
+            h("div", "d", { style: `width:${c.width}px;height:${c.height}px;transform-origin:${o};transform:${tilt}` }, [
+              h("svg", "s", { width: c.width, height: c.height, style: "display:block;overflow:visible" }, sceneBody({ ...ctx, scene: c.scene }, c.scene, true)),
+            ]),
+          ]),
+        ];
+        return [h("g", "lens", { filter: lens }, sheet)];
+      }
       const clip = `clip_${safe(L.id)}`;
       ctx.defs.push(h("clipPath", clip, { id: clip }, [h("rect", "r", { x: 0, y: 0, width: c.width, height: c.height })]));
       const inner: Ctx = { ...ctx, scene: c.scene };
