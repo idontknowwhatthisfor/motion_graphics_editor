@@ -2,8 +2,9 @@
  * Export a project file.
  *   npm run export -- <project.json> [--format prores4444|mp4|png|webm|gif|fusion] [--out file]
  *                     [--fps 30] [--width 1920] [--comp <id>] [--resolve]
- *                     [--engine direct|hyperframes]
+ *                     [--engine direct|hyperframes] [--pages 2]
  * --resolve: the Resolve-ready preset (ProRes 4444, straight alpha, .mov).
+ * --pages: Chrome pages drawing frames in parallel (direct engine, default 2).
  * --engine hyperframes: compile and render with the pinned HyperFrames CLI
  *   (mov = ProRes 4444 with alpha) instead of the built-in direct exporter.
  */
@@ -54,6 +55,7 @@ const r = await exportDirect(project, dirname(resolve(file)), opt("comp"), {
   out,
   fps: opt("fps") ? Number(opt("fps")) : undefined,
   width: opt("width") ? Number(opt("width")) : undefined,
+  pages: opt("pages") ? Number(opt("pages")) : undefined,
   onProgress: (d, t) => {
     const pct = Math.floor((d / t) * 100);
     if (pct >= last + 10) (last = pct), console.log(`${pct}% (${d}/${t})`);

@@ -4,8 +4,8 @@
  * Two render paths share the compiled HyperFrames HTML:
  *  1. HyperFrames CLI (`npx hyperframes render --format mov`): the engine
  *     the PRD chose; used once the engine test passes on the Mac.
- *  2. Direct: Playwright screenshots with a transparent background piped
- *     into FFmpeg. Small, dependable fallback, also used for frame checks.
+ *  2. Direct: Playwright screenshots with a transparent background (two
+ *     Chrome pages in parallel, frames put back in order) piped into FFmpeg. Small, dependable fallback, also used for frame checks.
  */
 import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -129,6 +129,32 @@ export async function seekAndShoot(page: Page, t: number): Promise<Buffer> {
   return page.locator("#root").screenshot({ omitBackground: true, type: "png" });
 }
 
+/** Chrome pages drawing frames side by side during an export (kp's 8 GB Mac: keep it small). */
+export const EXPORT_PAGES = 2;
+
+/**
+ * Run `render(i, slot)` for i = 0..total-1 on `slots` parallel slots and yield
+ * the results in order. Frame i always runs on slot i % slots, and a slot only
+ * starts its next frame once its last one was taken, so at most `slots`
+ * results are ever in flight or waiting (bounded memory).
+ */
+export async function* inOrder<T>(total: number, slots: number, render: (i: number, slot: number) => Promise<T>): AsyncGenerator<T> {
+  const n = Math.max(1, Math.min(Math.floor(slots) || 1, total));
+  const pending: Promise<T>[] = [];
+  const start = (i: number) => {
+    if (i >= total) return;
+    const p = render(i, i % n);
+    p.catch(() => undefined); // reported when awaited below; never an unhandled rejection after a cancel
+    pending.push(p);
+  };
+  for (let i = 0; i < n; i++) start(i);
+  for (let i = 0; i < total; i++) {
+    const result = await pending.shift()!;
+    start(i + n);
+    yield result;
+  }
+}
+
 export type ExportFormat = "prores4444" | "mp4" | "png" | "webm" | "gif" | "fusion";
 export const EXPORT_FORMATS: ExportFormat[] = ["prores4444", "mp4", "png", "webm", "gif", "fusion"];
 /** File extension per format; png is a folder of frames, fusion a folder with the .comp, .setting and media. */
@@ -139,6 +165,8 @@ export interface ExportOptions {
   fps?: number;
   /** Output width; height follows the composition's aspect ratio. */
   width?: number;
+  /** Chrome pages rendering in parallel (default EXPORT_PAGES). */
+  pages?: number;
   onProgress?: (done: number, total: number) => void;
   signal?: AbortSignal;
 }
@@ -172,13 +200,18 @@ export async function exportDirect(project: Project, projectDir: string, compId:
   const videoOut = audio.length ? opts.out.replace(/(\.[a-z0-9]+)$/i, ".video$1") : opts.out;
   const browser = await launchBrowser();
   try {
-    const page = await openComposition(browser, work, comp.width, comp.height, scale);
+    const pageCount = Math.max(1, Math.min(Math.floor(opts.pages ?? EXPORT_PAGES) || 1, total));
+    const pages: Page[] = [];
+    for (let k = 0; k < pageCount; k++) pages.push(await openComposition(browser, work, comp.width, comp.height, scale));
+    const frames = inOrder(total, pageCount, (i, k) => seekAndShoot(pages[k], i / fps));
+    let i = 0;
     if (opts.format === "png") {
       mkdirSync(opts.out, { recursive: true });
-      for (let i = 0; i < total; i++) {
+      for await (const png of frames) {
         if (opts.signal?.aborted) throw new Error("Export cancelled");
-        writeFileSync(join(opts.out, `frame_${String(i).padStart(5, "0")}.png`), await seekAndShoot(page, i / fps));
-        opts.onProgress?.(i + 1, total);
+        writeFileSync(join(opts.out, `frame_${String(i).padStart(5, "0")}.png`), png);
+        i++; // not inside the optional call: it is skipped when nobody listens
+        opts.onProgress?.(i, total);
       }
       return { out: opts.out, frames: total };
     }
@@ -188,7 +221,7 @@ export async function exportDirect(project: Project, projectDir: string, compId:
     ff.stderr.on("data", (d) => (err += d));
     ff.stdin.on("error", () => undefined); // EPIPE if ffmpeg dies; reported through `done`
     const done = new Promise<void>((res, rej) => ff.on("close", (code) => (code === 0 ? res() : rej(new Error(`ffmpeg failed (${code}): ${err}`)))));
-    for (let i = 0; i < total; i++) {
+    for await (const png of frames) {
       if (opts.signal?.aborted) {
         done.catch(() => undefined); // the kill below makes it reject; nobody awaits it now
         ff.kill("SIGKILL");
@@ -196,9 +229,9 @@ export async function exportDirect(project: Project, projectDir: string, compId:
         rmSync(videoOut, { force: true });
         throw new Error("Export cancelled");
       }
-      const png = await seekAndShoot(page, i / fps);
       if (!ff.stdin.write(png)) await new Promise((r) => ff.stdin.once("drain", r));
-      opts.onProgress?.(i + 1, total);
+      i++;
+      opts.onProgress?.(i, total);
     }
     ff.stdin.end();
     await done;
@@ -245,6 +278,7 @@ export async function exportFusion(project: Project, projectDir: string, compId:
       out: join(out, g.dir),
       fps: r.fps,
       width: r.width,
+      pages: opts.pages,
       signal: opts.signal,
       onProgress: (d) => opts.onProgress?.(before + d, total),
     });
