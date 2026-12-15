@@ -177,7 +177,10 @@ export function ffmpegArgs(format: ExportFormat, fps: number, out: string): stri
     // ProRes 4444 with straight alpha; "apl0" vendor tag helps Resolve/FCP.
     return [...input, "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-alpha_bits", "16", "-vendor", "apl0", "-r", String(fps), out];
   if (format === "mp4")
-    return [...input, "-filter_complex", "color=black,format=rgb24[bg];[bg][0:v]scale2ref[bg2][fg];[bg2][fg]overlay=shortest=1:format=auto,setsar=1,format=yuv420p", "-c:v", "libx264", "-crf", "18", "-preset", "medium", "-movflags", "+faststart", "-r", String(fps), out];
+    // Flattened on black by premultiplying, not by overlaying a black source: Chrome
+    // writes opaque frames as RGB and others as RGBA, FFmpeg restarts the filters at
+    // every switch, and a restarted source left black frames in the video.
+    return [...input, "-vf", "format=gbrap,premultiply=inplace=1,format=gbrp,setsar=1,format=yuv420p", "-c:v", "libx264", "-crf", "18", "-preset", "medium", "-movflags", "+faststart", "-r", String(fps), out];
   if (format === "webm")
     // VP9 with alpha (yuva420p); alt-ref frames must be off for alpha.
     return [...input, "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-b:v", "0", "-crf", "28", "-auto-alt-ref", "0", "-row-mt", "1", "-deadline", "good", "-cpu-used", "4", "-r", String(fps), out];

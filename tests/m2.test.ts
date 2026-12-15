@@ -213,4 +213,22 @@ describe("MP4 export", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("keeps every frame when opaque and see-through frames alternate", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mge-mix-"));
+    try {
+      const out = join(dir, "a.mp4");
+      const png = (color: string, fmt: string) =>
+        spawnSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", `color=${color}:s=64x64,format=${fmt}`, "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "-"]).stdout;
+      const solid = png("white", "rgb24");
+      const half = png("white@0.5", "rgba");
+      const frames = [0, 0, 1, 0, 1, 1, 0, 0, 1, 0].map((k) => (k ? half : solid));
+      const r = spawnSync("ffmpeg", ffmpegArgs("mp4", 10, out), { input: Buffer.concat(frames) });
+      expect(r.status, String(r.stderr)).toBe(0);
+      const raw = spawnSync("ffmpeg", ["-v", "error", "-i", out, "-vf", "scale=1:1,format=gray", "-f", "rawvideo", "-"]).stdout;
+      expect([...raw].map((v) => (v > 240 ? "white" : v > 110 && v < 145 ? "half" : `wrong ${v}`))).toEqual(frames.map((f) => (f === half ? "half" : "white")));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
