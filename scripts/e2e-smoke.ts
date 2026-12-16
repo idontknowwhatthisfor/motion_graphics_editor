@@ -171,6 +171,39 @@ await page.keyboard.press("Control+z");
 await page.keyboard.press("Control+z");
 await page.locator(".tl-row.layer.sel .twisty").click();
 
+// formulas: the box and handles sit on the drawn layer; dragging moves only what a formula leaves free
+const setFormula = async (label: string, src: string) => {
+  const r = page.locator(".inspector .prow", { hasText: label }).first();
+  if (!(await page.locator(".inspector .expr textarea").count())) await r.locator(".expr-btn").click();
+  await page.locator(".inspector .expr textarea").fill(src);
+  await page.locator(".inspector .expr textarea").blur();
+};
+const drawn = async () => {
+  const id = await page.locator(".stage [data-layer]").evaluateAll((els) => els[els.length - 1].getAttribute("data-layer"));
+  return (await page.locator(`.stage [data-layer="${id}"]`).boundingBox())!;
+};
+const boxMatches = async () => {
+  const [a, b] = [await drawn(), (await page.locator(".overlay polygon.ov-box").boundingBox())!];
+  // Same centre; the box's own outline makes it a few px larger all round.
+  return Math.abs(a.x + a.width / 2 - b.x - b.width / 2) < 1 && Math.abs(a.y + a.height / 2 - b.y - b.height / 2) < 1 && Math.abs(a.width - b.width) < 6 && Math.abs(a.height - b.height) < 6;
+};
+check(await boxMatches(), "the selection box sits on the drawn layer");
+const plain = await drawn();
+await setFormula("Position", "[500, 600]");
+const placed = await drawn();
+check(Math.abs(placed.x - plain.x) > 50 && (await boxMatches()), "and follows a layer that a formula positions");
+await page.screenshot({ path: join(out, "02k-formula-box.png") });
+await dragBy([placed.x + placed.width / 2 + 8, placed.y + placed.height / 2 + 8], 60, 30, "Alt");
+const stayed = await drawn();
+check(Math.abs(stayed.x - placed.x) < 1 && (await boxMatches()) && (await page.locator(".toast", { hasText: "formula sets this layer" }).count()) === 1 && same(await nums("Position"), posStart, 0), "dragging it explains why it stays, and changes nothing");
+await setFormula("Position", "value + [100, 0]");
+const offset = await drawn();
+await dragBy([offset.x + offset.width / 2 + 8, offset.y + offset.height / 2 + 8], 60, 30, "Alt");
+const movedTo = await drawn();
+check(Math.abs(movedTo.x - offset.x - 60) < 2 && Math.abs(movedTo.y - offset.y - 30) < 2 && (await boxMatches()), "a formula built on the layer's own value still lets it be dragged");
+for (let i = 0; i < 3; i++) await page.keyboard.press("Control+z");
+check(same(await nums("Position"), posStart, 0) && Math.abs((await drawn()).x - plain.x) < 1, "undo puts it all back");
+
 // curve panel: a throwaway layer with animated position, scale and crop
 await page.keyboard.press("Home");
 await page.keyboard.press("e");

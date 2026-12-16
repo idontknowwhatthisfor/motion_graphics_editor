@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { apply, layerMatrix, multiply, type Mat } from "../src/core/geometry";
+import { Editor } from "../src/core/editor";
+import { evaluateComposition, withExpressions, worldMatrix } from "../src/core/evaluate";
+import { lowerThirdProject } from "../src/core/samples";
 import type { Vec2 } from "../src/core/types";
 import { anchorShift, bounds, roundAngle, scaleTo, snapAxis, stops, turn } from "../src/ui/handles";
 
@@ -51,6 +54,25 @@ describe("rotate and anchor handles", () => {
     const by = anchorShift([25, -16], scale, 40);
     const after = layerMatrix([30, -10], [300 + by[0], 200 + by[1]], scale, 40);
     near(apply(before, [77, 12]), apply(after, [77, 12]), 1e-6);
+  });
+});
+
+describe("layers moved by formulas", () => {
+  it("the box is where the layer is drawn, also under a formula-driven parent", () => {
+    const ed = new Editor(lowerThirdProject());
+    const add = () => (ed.dispatch({ type: "layer.add", layerType: "shape", opts: { position: [100, 100] } } as never).results[0] as { layerId: string }).layerId;
+    const [parent, child] = [add(), add()];
+    ed.dispatch([
+      { type: "layer.update", layerId: child, patch: { parentId: parent } },
+      { type: "prop.setExpression", layerId: parent, path: "transform.position", expression: "[800, 500]" },
+      { type: "prop.setExpression", layerId: parent, path: "transform.rotation", expression: "time * 30" },
+      { type: "prop.setExpression", layerId: child, path: "transform.scale", expression: "value * 2" },
+    ]);
+    const comp = ed.project.compositions.find((c) => c.id === ed.project.activeCompId)!;
+    for (const id of [parent, child]) {
+      const drawn = evaluateComposition(ed.project, comp, 1).layers.find((l) => l.id === id)!.matrix;
+      expect(withExpressions(comp, ed.project.brand, () => worldMatrix(comp, comp.layers.find((l) => l.id === id)!, 1))).toEqual(drawn);
+    }
   });
 });
 

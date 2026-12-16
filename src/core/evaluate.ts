@@ -494,6 +494,16 @@ export function expressionHook(comp: Composition, brand?: BrandKit): ExpressionH
   };
 }
 
+/** Run `fn` with this comp's expressions applied, so valueAt and worldMatrix give what is drawn. */
+export function withExpressions<T>(comp: Composition, brand: BrandKit | undefined, fn: () => T): T {
+  const prev = setExpressionHook(expressionHook(comp, brand));
+  try {
+    return fn();
+  } finally {
+    setExpressionHook(prev);
+  }
+}
+
 /** Evaluate one property's expression and report its result or error (for the Inspector and MCP). */
 export function checkExpression(comp: Composition, layerId: string, path: string, t: number, brand?: BrandKit): { value?: AnimValue; error?: string } {
   const layer = comp.layers.find((l) => l.id === layerId);

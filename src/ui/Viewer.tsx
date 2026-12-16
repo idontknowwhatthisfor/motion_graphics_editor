@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { evaluateComposition, worldMatrix } from "../core/evaluate";
+import { evaluateComposition, withExpressions, worldMatrix as plainWorldMatrix } from "../core/evaluate";
 import { apply, invert, type Mat } from "../core/geometry";
-import { isAnimated, valueAt } from "../core/interpolate";
-import type { PathData, PathPoint, Project, Vec2 } from "../core/types";
+import { isAnimated, rawValueAt, valueAt as plainValueAt } from "../core/interpolate";
+import type { AnimValue, Composition, Layer, PathData, PathPoint, Project, Prop, Vec2 } from "../core/types";
+import { readsKeyframes } from "./curves";
 import { SvgRenderer } from "../render/renderer";
 import { assetUrl } from "./api";
 import { anchorShift, bounds, boxPoint, CORNERS, hasAncestorIn, isUpright, isUsable, roundAngle, SCALE_HANDLES, scaleTo, snapAxis, stops, turn, type Box } from "./handles";
@@ -12,6 +13,13 @@ const PAD = 40;
 /** How close (screen px) a drag must come to snap, and how far it must go to count as a drag. */
 const SNAP = 6;
 const DRAG_START = 3;
+
+// The viewer's box, handles and snapping must sit where the layer is drawn, formulas included.
+// (Outside rendering, valueAt and worldMatrix leave expressions out.)
+const worldMatrix = (comp: Composition, l: Layer, t: number): Mat => withExpressions(comp, editor.project.brand, () => plainWorldMatrix(comp, l, t));
+const valueAt = <T extends AnimValue>(comp: Composition, p: Prop<T>, t: number): T => withExpressions(comp, editor.project.brand, () => plainValueAt(p, t));
+/** A formula that never reads the property's own value: dragging would change nothing on screen. */
+const fixedByFormula = (p: Prop<Vec2>) => !!p.expression && !readsKeyframes(p.expression);
 
 function parentMatrix(p: Project, layerId: string, t: number): Mat {
   const comp = activeComp(p);
@@ -152,10 +160,10 @@ export function Viewer() {
         box,
         matrix: worldMatrix(activeComp(), l, t),
         parentInv: invert(parent),
-        anchor: valueAt(tr.anchor, t),
-        position: valueAt(tr.position, t),
-        scale: valueAt(tr.scale, t),
-        rotation: valueAt(tr.rotation, t),
+        anchor: valueAt(activeComp(), tr.anchor, t),
+        position: valueAt(activeComp(), tr.position, t),
+        scale: valueAt(activeComp(), tr.scale, t),
+        rotation: valueAt(activeComp(), tr.rotation, t),
         pos: tr.position,
         last: start,
         turned: 0,
@@ -193,16 +201,18 @@ export function Viewer() {
       setUI({ selection: sel });
       // A layer whose parent is selected too already moves with it.
       const moving = sel.filter((lid) => !findLayer(lid)?.locked && !hasAncestorIn(activeComp(), lid, sel));
+      const free = moving.filter((lid) => !fixedByFormula(findLayer(lid)!.transform.position));
       const boxes = sel.map(worldBox).filter((b): b is Box => !!b);
-      const start = moving.map((lid) => {
+      const start = free.map((lid) => {
         const l = findLayer(lid)!;
-        return { id: lid, pos: valueAt(l.transform.position, timeRef.current), inv: invert(parentMatrix(editor.project, lid, timeRef.current)) };
+        return { id: lid, pos: rawValueAt(l.transform.position, timeRef.current), inv: invert(parentMatrix(editor.project, lid, timeRef.current)) };
       });
       drag.current = {
         kind: "move",
         start: p,
         data: {
           start,
+          stuck: moving.length - free.length,
           key: `move-${Date.now()}`,
           box: boxes.length ? bounds(boxes.flatMap((b) => CORNERS.map((f) => boxPoint(b, f)))) : null,
           targets: snapTargets(sel),
@@ -242,8 +252,10 @@ export function Viewer() {
       // A click with a shaky hand must not nudge or snap anything.
       if (Math.hypot(p[0] - d.start[0], p[1] - d.start[1]) * scale < DRAG_START) return;
       d.data.moved = true;
+      if (d.data.stuck) toast(d.data.start.length ? "Layers positioned by a formula stay where they are" : "A formula sets this layer's position. Edit it with = in the Inspector, or turn it into keyframes in Curves.", "error");
     }
     if (d.kind === "move") {
+      if (!d.data.start.length) return;
       let dx = p[0] - d.start[0];
       let dy = p[1] - d.start[1];
       const lock = e.shiftKey ? (Math.abs(dx) > Math.abs(dy) ? "y" : "x") : null;
@@ -258,7 +270,6 @@ export function Viewer() {
         if (sy) (dy += sy.delta), (lines.y = sy.at);
       }
       setSnapLines(lines);
-      if (!d.data.start.length) return;
       const cmds = d.data.start.map((s: { id: string; pos: Vec2; inv: Mat }) => {
         // convert the comp-space delta into the parent's space
         const a = apply(s.inv, [0, 0]);
@@ -355,7 +366,7 @@ export function Viewer() {
     if (!l) continue;
     const m = worldMatrix(comp, l, time);
     const bb = rendererRef.current?.layerBBox(id);
-    const anchor = apply(m, valueAt(l.transform.anchor, time));
+    const anchor = apply(m, valueAt(comp, l.transform.anchor, time));
     if (bb) {
       const pts = [
         [bb.x, bb.y],
@@ -432,7 +443,7 @@ export function Viewer() {
       const k = pos.keyframes;
       const samples: string[] = [];
       for (let t = k[0].t; t <= k[k.length - 1].t + 1e-9; t += 1 / comp.fps) {
-        const at = apply(pm, valueAt(pos, t));
+        const at = apply(pm, rawValueAt(pos, t));
         samples.push(`${at[0]},${at[1]}`);
       }
       overlay.push(<polyline key={`mp${id}`} points={samples.join(" ")} className="ov-path" />);

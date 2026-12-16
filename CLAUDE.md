@@ -241,6 +241,9 @@ and shifts position (every keyframe) so the layer stays put. Moving and
 scaling snap to the frame and other layers' boxes, Alt skips. Math is pure in
 src/ui/handles.ts; drags go through Viewer.tsx `startHandle`/`onMove` with one
 coalesceKey per drag. Handles refuse a property driven by an expression.
+Box, handles and snapping use `withExpressions()` (evaluate.ts), because
+valueAt/worldMatrix leave expressions out outside rendering; a position whose
+formula never reads `value` cannot be dragged.
 
 Curve panel and crop (Dec 2026, kp asked for Resolve's keyframe graph;
 tests/curves.test.ts): src/ui/GraphEditor.tsx draws every animated property of

@@ -106,6 +106,7 @@ describe("formulas", () => {
     const { ed, comp, layer, f } = setup(expression, path);
     const keys = formulaKeys(f);
     expect(keys.length).toBeLessThanOrEqual(most);
+    if (keys.length === 1) expect(keys[0].t).toBe(0);
     const r = ed.dispatch([
       { type: "prop.setKeyframes", layerId: layer.id, path, keyframes: keys },
       { type: "prop.setExpression", layerId: layer.id, path, expression: null },

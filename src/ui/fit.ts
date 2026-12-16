@@ -115,7 +115,7 @@ export function fitKeyframes(values: AnimValue[], step: number): FitKey[] {
 
   // Standing still before the first or after the last move needs no keyframe.
   const same = (a: FitKey, b: FitKey) => String(a.v) === String(b.v);
-  while (out.length > 1 && same(out[0], out[1])) out.shift();
   while (out.length > 1 && same(out[out.length - 1], out[out.length - 2])) out.pop();
+  while (out.length > 1 && same(out[0], out[1])) out.shift();
   return out;
 }
