@@ -4,9 +4,11 @@
  * keyframe easing edits behind the panel's buttons.
  */
 import { applyEase } from "../core/easing";
+import { checkExpression } from "../core/evaluate";
 import { isAnimated, rawValueAt } from "../core/interpolate";
-import { getProp } from "../core/props";
-import type { AnimValue, Ease, Keyframe, Layer, Prop, Vec2 } from "../core/types";
+import { getProp, listProps } from "../core/props";
+import { fitKeyframes, type FitKey } from "./fit";
+import type { AnimValue, Composition, Ease, Keyframe, Layer, Project, Prop, Vec2 } from "../core/types";
 
 /** "xy" = both halves of a scale that is the same in x and y; "progress" = colours and paths. */
 export type CurveKind = "number" | "x" | "y" | "xy" | "progress";
@@ -36,7 +38,7 @@ const COLORS: Record<string, string> = {
 };
 const MORE = ["#f472b6", "#34d399", "#facc15", "#818cf8", "#fb7185", "#22d3ee"];
 
-const isUniform = (p: Prop) => [p.value, ...(p.keyframes ?? []).map((k) => k.v)].every((v) => Array.isArray(v) && v[0] === v[1]);
+const isUniform = (p: Prop) => !p.expression && [p.value, ...(p.keyframes ?? []).map((k) => k.v)].every((v) => Array.isArray(v) && v[0] === v[1]);
 
 export function curvesFor(layer: Layer, paths: string[], label: (path: string) => string, splitScale = false): Curve[] {
   const out: Curve[] = [];
@@ -155,6 +157,51 @@ export function gridLines(min: number, max: number, want = 5): number[] {
   const out: number[] = [];
   for (let v = Math.ceil(min / step) * step; v <= max + 1e-9; v += step) out.push(Math.round(v * 1e6) / 1e6 + 0);
   return out;
+}
+
+/** Driven by a formula that gives numbers (a formula for a colour has nothing to plot). */
+export const hasFormula = (p: Prop | undefined): boolean => !!p?.expression && (typeof p.value === "number" || Array.isArray(p.value));
+/** Keyframes under a formula only matter when it reads them. */
+export const readsKeyframes = (expression: string) => /\b(value|valueAtTime|loopOut|loopIn|wiggle)\b/.test(expression);
+/** `rows` plus every other property a formula drives. */
+export const withFormulas = (layer: Layer, rows: string[]) => [...rows, ...listProps(layer).filter(({ path, prop }) => hasFormula(prop) && !rows.includes(path)).map(({ path }) => path)];
+
+export interface Formula {
+  /** Seconds between samples. */
+  step: number;
+  values: AnimValue[];
+  error?: string;
+  keys?: FitKey[];
+}
+/** Keyframes that follow the formula (worked out once, when first needed). */
+export const formulaKeys = (f: Formula): FitKey[] => (f.keys ??= fitKeyframes(f.values, f.step));
+const MAX_SAMPLES = 6000;
+// Projects are immutable, so every edit makes a new key and playback reuses the samples.
+const formulaCache = new WeakMap<Project, Map<string, Formula>>();
+/** What a formula produces over the whole comp, one sample per frame (fewer in very long comps). */
+export function formulaFor(project: Project, comp: Composition, layer: Layer, path: string): Formula {
+  let byPath = formulaCache.get(project);
+  if (!byPath) formulaCache.set(project, (byPath = new Map()));
+  const key = `${comp.id}|${layer.id}|${path}`;
+  const known = byPath.get(key);
+  if (known) return known;
+  const frames = Math.max(1, Math.ceil(comp.duration * comp.fps - 1e-6));
+  const n = Math.min(MAX_SAMPLES, frames);
+  const f: Formula = { step: frames / comp.fps / n, values: [] };
+  const p = getProp(layer, path)!;
+  for (let i = 0; i <= n; i++) {
+    const r = checkExpression(comp, layer.id, path, i * f.step, project.brand);
+    if (r.error) f.error ??= r.error;
+    f.values.push(r.value ?? rawValueAt(p, i * f.step)); // a broken formula renders as the plain value
+  }
+  byPath.set(key, f);
+  return f;
+}
+export function formulaAt(c: Curve, f: Formula, t: number): number {
+  const x = Math.min(f.values.length - 1, Math.max(0, t / f.step));
+  const i = Math.floor(x);
+  const a = part(c.kind, f.values[i]);
+  return a + (part(c.kind, f.values[Math.min(i + 1, f.values.length - 1)]) - a) * (x - i);
 }
 
 export const hasCurve = (p: Prop | undefined): p is Prop => !!p && isAnimated(p);

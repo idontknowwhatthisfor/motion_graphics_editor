@@ -80,7 +80,10 @@ DaVinci Resolve over a coloured clip and check the edges.
   selected layer's keyframes as curves, like Resolve: switch properties on and
   off on the left, drag points in time and value (Shift keeps one direction),
   drag the round handles or use the ease buttons to shape the motion, and
-  double-click to add a keyframe. Delete removes the selected ones.
+  double-click to add a keyframe. Delete removes the selected ones. Properties
+  driven by a formula (=) show the curve the formula makes; drag one of its
+  hollow points, or press To keyframes, to turn it into keyframes (one undo
+  brings the formula back).
 - Inspector › Crop cuts the sides off an image, video, solid, shape or nested
   comp; every side can be animated. Precompose text to crop it.
 - Drag SVG/PNG/JPG, video (MP4/MOV) or audio (WAV/MP3) onto the window to

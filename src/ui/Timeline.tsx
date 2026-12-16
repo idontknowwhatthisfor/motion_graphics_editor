@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef } from "react";
+import { checkExpression } from "../core/evaluate";
 import { easeName } from "../core/easing";
 import { isAnimated, valueAt } from "../core/interpolate";
 import { newId } from "../core/id";
@@ -277,7 +278,7 @@ export function Timeline() {
       if (!prop) continue;
       const anim = isAnimated(prop);
       const isGraph = graph?.layerId === layer.id && graph.path === path;
-      const v = valueAt(prop, time);
+      const v = (prop.expression ? checkExpression(comp, layer.id, path, time, project.brand).value : undefined) ?? valueAt(prop, time);
       rows.push(
         <div key={`${layer.id}|${path}`} className={`tl-row prop ${isGraph ? "graph-on" : ""}`} style={{ height: ROW_H }}>
           <div className="tl-name" style={{ width: NAME_W }}>

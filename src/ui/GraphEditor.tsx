@@ -8,6 +8,10 @@
  * one before, so similar curves stay apart); the axis numbers belong
  * to the highlighted one. X and Y of a property share their keyframes and
  * easing (that is how the project format stores them).
+ *
+ * A property driven by a formula shows what the formula produces. If it also
+ * has keyframes, those are drawn dashed underneath. Otherwise hollow points
+ * mark where keyframes would go; dragging one turns the formula into them.
  */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { EASE_PRESET_NAMES, easeName, easePreset, type EasePresetName } from "../core/easing";
@@ -15,12 +19,14 @@ import { rawValueAt } from "../core/interpolate";
 import type { Command } from "../core/commands";
 import { getProp } from "../core/props";
 import type { Ease, Keyframe, Layer, Prop } from "../core/types";
-import { asBezier, clampShift, curveAt, curvesFor, easeAtKeys, gridLines, hasCurve, keyValue, splitEase, withPart, type Curve, type KeyEase } from "./curves";
+import { asBezier, clampShift, curveAt, curvesFor, easeAtKeys, formulaAt, formulaFor, formulaKeys, gridLines, hasCurve, hasFormula, keyValue, readsKeyframes, splitEase, withFormulas, withPart, type Curve, type KeyEase } from "./curves";
 import { fmtVal, NAME_W, propLabel, rowsFor, snap } from "./Timeline";
-import { activeComp, findLayer, getUI, run, setTime, setUI, snapTime, useProject, useUI, type KeySel } from "./state";
+import { activeComp, findLayer, getUI, run, setTime, setUI, snapTime, toast, useProject, useUI, type KeySel } from "./state";
 
 const RULER = 18;
 const PAD = 14;
+/** More points than this (wiggle) would bury the curve; the Convert button still works. */
+const MAX_GHOSTS = 80;
 const round = (n: number, range: number) => {
   const s = range > 20 ? 10 : range > 2 ? 100 : 1000;
   return Math.round(n * s) / s + 0;
@@ -94,10 +100,11 @@ export function GraphEditor({ body }: { body: React.RefObject<HTMLDivElement> })
   }, [other]);
 
   const layer = findLayer(graph.layerId, project);
-  const curves = layer ? curvesFor(layer, rowsFor(layer), propLabel, splitScale) : [];
+  const curves = layer ? curvesFor(layer, withFormulas(layer, rowsFor(layer)), propLabel, splitScale) : [];
   const propOf = (c: Curve) => getProp(layer!, c.path)!;
+  const formula = (c: Curve) => (hasFormula(propOf(c)) ? formulaFor(project, comp, layer!, c.path) : null);
   const isShown = (c: Curve) => {
-    if (!graph.shown) return hasCurve(propOf(c));
+    if (!graph.shown) return hasCurve(propOf(c)) || hasFormula(propOf(c));
     if (graph.shown.includes(c.id) || graph.shown.includes(c.path)) return true;
     // Scale switches between one curve and two; keep showing it when it does.
     return c.kind === "xy" ? graph.shown.some((s) => s.startsWith(`${c.path}|`)) : graph.shown.includes(`${c.path}|xy`);
@@ -112,7 +119,9 @@ export function GraphEditor({ body }: { body: React.RefObject<HTMLDivElement> })
   const autoRange = (c: Curve): [number, number] => {
     const p = propOf(c);
     const k = p.keyframes ?? [];
-    const vals = k.length ? k.map((_, i) => keyValue(c, k, i)) : [curveAt(c, p, 0)];
+    const f = formula(c);
+    const vals = k.length ? k.map((_, i) => keyValue(c, k, i)) : f ? [] : [curveAt(c, p, 0)];
+    if (f) f.values.forEach((_, i) => vals.push(formulaAt(c, f, i * f.step)));
     if (k.length > 1) for (let i = 0; i <= 200; i++) vals.push(curveAt(c, p, k[0].t + ((k[k.length - 1].t - k[0].t) * i) / 200));
     const lo = Math.min(...vals);
     const hi = Math.max(...vals);
@@ -173,40 +182,87 @@ export function GraphEditor({ body }: { body: React.RefObject<HTMLDivElement> })
     const sel = e.shiftKey ? (was ? keys.filter((k) => !(k.kfId === kf.id && (!k.curve || k.curve === c.id))) : [...keys, me]) : was ? keys : [me];
     setUI({ keys: sel, graph: { ...graph, path: c.path, focus: c.id } });
     if (layer!.locked || (e.shiftKey && was)) return e.stopPropagation();
+    track(e, keyMover(e, layer!, sel, kf, `curve-${Date.now()}`), () => setFrozen(null));
+  };
+
+  /** Moves the selected keyframes of `l` with the pointer, led by `kf`. */
+  const keyMover = (e: React.PointerEvent, l: Layer, sel: KeySel[], kf: Keyframe, coalesceKey: string) => {
     const s = at(e);
     const held = new Map(ranges);
     // What each property's keyframes were when the drag began, and which curves of them move.
-    const props = [...new Set(sel.filter((k) => k.layerId === layer!.id).map((k) => k.path))].map((path) => {
-      const kfs = getProp(layer!, path)?.keyframes ?? [];
+    const props = [...new Set(sel.filter((k) => k.layerId === l.id).map((k) => k.path))].map((path) => {
+      const kfs = getProp(l, path)?.keyframes ?? [];
       const ids = new Set(sel.filter((k) => k.path === path).map((k) => k.kfId));
       return { path, kfs, ids, curves: shown.filter((x) => x.path === path) };
     });
-    const coalesceKey = `curve-${Date.now()}`;
     const frame = 1 / comp.fps;
+    return (p: { x: number; y: number }, ev: PointerEvent) => {
+      setFrozen(held);
+      let dx = p.x - s.x;
+      let dy = p.y - s.y;
+      if (Math.abs(dx) < 5) dx = 0; // a drag up or down should not slip in time
+      if (ev.shiftKey) Math.abs(dx) > Math.abs(dy) ? (dy = 0) : (dx = 0);
+      let dt = dx ? snap(kf.t + dx / zoom, comp, zoom, undefined, !ev.altKey) - kf.t : 0;
+      for (const q of props) dt = clampShift(q.kfs, q.ids, dt, frame, comp.duration);
+      const cmds: Command[] = [];
+      for (const q of props)
+        for (const k of q.kfs) {
+          if (!q.ids.has(k.id)) continue;
+          let v = k.v;
+          for (const x of q.curves) {
+            if (x.kind === "progress" || !dy || !sel.some((m) => m.kfId === k.id && (!m.curve || m.curve === x.id))) continue;
+            const [lo, hi] = held.get(x.id)!;
+            const from = keyValue(x, [k], 0);
+            v = withPart(x, v, round(from - (dy / spanOf(x)) * (hi - lo), hi - lo));
+          }
+          cmds.push({ type: "keyframe.update", layerId: l.id, path: q.path, keyframeId: k.id, t: k.t + dt, v });
+        }
+      if (cmds.length) run(cmds, { coalesceKey, label: "Edit keyframes" });
+    };
+  };
+
+  /** Replace a formula by keyframes that follow it. Returns their ids, in time order. */
+  const convert = (c: Curve, coalesceKey?: string): string[] | null => {
+    const f = formula(c);
+    if (!f || f.error || layer!.locked) return null;
+    const r = run(
+      [
+        { type: "prop.setKeyframes", layerId: layer!.id, path: c.path, keyframes: formulaKeys(f) },
+        { type: "prop.setExpression", layerId: layer!.id, path: c.path, expression: null },
+      ],
+      { coalesceKey, label: "Formula to keyframes" },
+    );
+    if (!r.ok) return null;
+    const ids = (r.results[0] as { keyframeIds: string[] }).keyframeIds;
+    toast(`${propLabel(c.path)} now has ${ids.length} keyframe${ids.length === 1 ? "" : "s"} instead of its formula. Cmd+Z brings the formula back.`);
+    return ids;
+  };
+  /** Points to grab on a formula curve: where its keyframes would go. */
+  const ghosts = (c: Curve) => {
+    const f = formula(c);
+    if (!f || f.error || layer!.locked || hasCurve(propOf(c))) return [];
+    const k = formulaKeys(f);
+    return k.length <= MAX_GHOSTS ? k : [];
+  };
+  const ghostDown = (e: React.PointerEvent, c: Curve, i: number) => {
+    if (e.button !== 0) return;
+    setUI({ graph: { ...graph, path: c.path, focus: c.id, shown: shown.map((x) => x.id) } });
+    const coalesceKey = `curve-${Date.now()}`; // converting and moving are one undo step
+    let move: ReturnType<typeof keyMover> | null = null;
+    let failed = false;
     track(
       e,
       (p, ev) => {
-        setFrozen(held);
-        let dx = p.x - s.x;
-        let dy = p.y - s.y;
-        if (Math.abs(dx) < 5) dx = 0; // a drag up or down should not slip in time
-        if (ev.shiftKey) Math.abs(dx) > Math.abs(dy) ? (dy = 0) : (dx = 0);
-        let dt = dx ? snap(kf.t + dx / zoom, comp, zoom, undefined, !ev.altKey) - kf.t : 0;
-        for (const q of props) dt = clampShift(q.kfs, q.ids, dt, frame, comp.duration);
-        const cmds: Command[] = [];
-        for (const q of props)
-          for (const k of q.kfs) {
-            if (!q.ids.has(k.id)) continue;
-            let v = k.v;
-            for (const x of q.curves) {
-              if (x.kind === "progress" || !dy || !sel.some((m) => m.kfId === k.id && (!m.curve || m.curve === x.id))) continue;
-              const [lo, hi] = held.get(x.id)!;
-              const from = keyValue(x, [k], 0);
-              v = withPart(x, v, round(from - (dy / spanOf(x)) * (hi - lo), hi - lo));
-            }
-            cmds.push({ type: "keyframe.update", layerId: layer!.id, path: q.path, keyframeId: k.id, t: k.t + dt, v });
-          }
-        if (cmds.length) run(cmds, { coalesceKey, label: "Edit keyframes" });
+        if (!move && !failed) {
+          const ids = convert(c, coalesceKey);
+          const l = findLayer(layer!.id);
+          const kf = ids && l && getProp(l, c.path)?.keyframes?.find((k) => k.id === ids[i]);
+          if (!kf) return void (failed = true);
+          const sel = [dotKey(c, kf.id)];
+          setUI({ keys: sel });
+          move = keyMover(e, l, sel, kf, coalesceKey);
+        }
+        move?.(p, ev);
       },
       () => setFrozen(null),
     );
@@ -232,20 +288,34 @@ export function GraphEditor({ body }: { body: React.RefObject<HTMLDivElement> })
   };
 
   /** Add a keyframe that leaves the curve's shape as it is. */
-  const addOnCurve = (path: string, t: number) => {
-    const p = getProp(layer!, path)!;
+  const addOnCurve = (path: string, t: number, coalesceKey?: string) => {
+    const p = getProp(findLayer(layer!.id)!, path)!;
     const k = p.keyframes ?? [];
     const i = k.findIndex((a, n) => a.t < t && k[n + 1]?.t > t);
     const add = { type: "keyframe.add" as const, layerId: layer!.id, path, t };
-    if (i < 0 || k[i].spatialOut || k[i + 1].spatialIn) return run(add);
+    if (i < 0 || k[i].spatialOut || k[i + 1].spatialIn) return run(add, { coalesceKey });
     const [first, second] = splitEase(k[i].ease, (t - k[i].t) / (k[i + 1].t - k[i].t));
-    return run([
-      { ...add, v: rawValueAt(p, t), ease: second },
-      { type: "keyframe.update", layerId: layer!.id, path, keyframeId: k[i].id, ease: first },
-    ]);
+    return run(
+      [
+        { ...add, v: rawValueAt(p, t), ease: second },
+        { type: "keyframe.update", layerId: layer!.id, path, keyframeId: k[i].id, ease: first },
+      ],
+      { coalesceKey },
+    );
   };
   const onFrame = (p: Prop, t: number) => p.keyframes?.find((k) => Math.abs(k.t - t) < 0.5 / comp.fps);
+  /** A keyframe under a formula that never reads keyframes would do nothing, so the formula becomes keyframes first. */
+  const mustConvert = (p: Prop) => !!p.expression && hasFormula(p) && !readsKeyframes(p.expression);
+  /** Add a keyframe on the curve, unless converting already put one there. False = the formula cannot be converted. */
+  const convertAndAdd = (c: Curve, t: number) => {
+    const key = `convert-${Date.now()}`;
+    if (!convert(c, key)) return toast("This formula has an error; fix it with = in the Inspector first.", "error"), false;
+    if (!onFrame(getProp(findLayer(layer!.id)!, c.path)!, t)) addOnCurve(c.path, t, key);
+    return true;
+  };
   const toggleHere = (c: Curve) => {
+    if (layer!.locked) return;
+    if (mustConvert(propOf(c))) return void convertAndAdd(c, time);
     const here = onFrame(propOf(c), time);
     if (here) run({ type: "keyframe.remove", layerId: layer!.id, path: c.path, keyframeIds: [here.id] });
     else addOnCurve(c.path, time);
@@ -256,17 +326,21 @@ export function GraphEditor({ body }: { body: React.RefObject<HTMLDivElement> })
     const { x, y } = at(e);
     if (y < RULER) return;
     const t = snapTime(T(x));
-    const near = shown.map((c) => ({ c, d: Math.abs(Y(c, curveAt(c, propOf(c), t)) - y) })).sort((a, b) => a.d - b.d)[0];
+    const near = shown
+      .map((c) => ({ c, d: Math.abs(Y(c, mustConvert(propOf(c)) ? formulaAt(c, formula(c)!, t) : curveAt(c, propOf(c), t)) - y) }))
+      .sort((a, b) => a.d - b.d)[0];
     const onCurve = near.d < 9;
     const c = onCurve ? near.c : focus;
     const p = propOf(c);
-    if (onFrame(p, t)) return;
-    if (onCurve || c.kind === "progress") addOnCurve(c.path, t);
+    if (mustConvert(p)) {
+      if (!onCurve || !convertAndAdd(c, t)) return;
+    } else if (onFrame(p, t)) return;
+    else if (onCurve || c.kind === "progress") addOnCurve(c.path, t);
     else {
       const [lo, hi] = ranges.get(c.id)!;
       run({ type: "keyframe.add", layerId: layer.id, path: c.path, t, v: withPart(c, rawValueAt(p, t), round(V(c, y), hi - lo)) });
     }
-    const made = getProp(findLayer(layer.id)!, c.path)?.keyframes?.find((k) => Math.abs(k.t - t) < 1e-6);
+    const made = onFrame(getProp(findLayer(layer.id)!, c.path)!, t);
     setUI({ keys: made ? [dotKey(c, made.id)] : [], graph: { ...graph, path: c.path, focus: c.id } });
   };
 
@@ -351,6 +425,20 @@ export function GraphEditor({ body }: { body: React.RefObject<HTMLDivElement> })
       .map((t, i) => `${i ? "L" : "M"}${X(t).toFixed(1)} ${Y(c, curveAt(c, p, t)).toFixed(1)}`)
       .join("");
   };
+  const formulaPath = (c: Curve) => {
+    const f = formula(c);
+    if (!f) return "";
+    const ts = [T(0), T(size.w)];
+    // Every sample when they are far apart, else one per 2 px.
+    const skip = Math.max(1, Math.round(2 / (f.step * zoom)));
+    for (let i = 0; i < f.values.length; i += skip) if (i * f.step > ts[0] && i * f.step < ts[1]) ts.push(i * f.step);
+    return ts
+      .sort((a, b) => a - b)
+      .map((t, i) => `${i ? "L" : "M"}${X(t).toFixed(1)} ${Y(c, formulaAt(c, f, t)).toFixed(1)}`)
+      .join("");
+  };
+  const driven = focus && hasFormula(propOf(focus)) ? propOf(focus).expression! : null;
+  const broken = focus && driven ? formula(focus)!.error : undefined;
   const handles = (c: Curve) => {
     const k = propOf(c).keyframes ?? [];
     return k.slice(0, -1).map((a, i) => {
@@ -385,7 +473,10 @@ export function GraphEditor({ body }: { body: React.RefObject<HTMLDivElement> })
       <div className="graph-resize" title="Drag to resize" onPointerDown={resize} />
       <div className="graph-head">
         <strong>Curves · {layer?.name}</strong>
-        <span className="muted small">{nPicked ? `${nPicked} keyframe${nPicked > 1 ? "s" : ""} selected` : "Double-click to add a keyframe"}</span>
+        <span className={`small g-hint ${broken ? "error" : "muted"}`} title={driven ?? undefined}>{broken ? `Formula error: ${broken}` : driven && !nPicked ? `${focus!.label} follows a formula${ghosts(focus!).length ? "; drag a point to turn it into keyframes" : ""}` : nPicked ? `${nPicked} keyframe${nPicked > 1 ? "s" : ""} selected` : "Double-click to add a keyframe"}</span>
+        {driven && !broken && !layer?.locked && (
+          <button data-testid="convert-formula" title="Replace the formula with keyframes that follow the same curve" onClick={() => convert(focus!)}>To keyframes</button>
+        )}
         <span className="spacer" />
         <span className="g-ease">
           {EASE_BUTTONS.map(([mode, d, title]) => (
@@ -417,16 +508,16 @@ export function GraphEditor({ body }: { body: React.RefObject<HTMLDivElement> })
                   style={{ borderColor: c.color, background: on ? c.color : "none" }}
                   onClick={() => setUI({ graph: { ...graph, shown: on ? shown.filter((x) => x !== c).map((x) => x.id) : [...shown.map((x) => x.id), c.id] } })}
                 />
-                <span className={`g-name ${hasCurve(p) ? "" : "muted"}`} title="Show only this curve" onClick={() => setUI({ graph: { ...graph, path: c.path, focus: c.id, shown: [c.id] } })}>
+                <span className={`g-name ${hasCurve(p) || hasFormula(p) ? "" : "muted"}`} title="Show only this curve" onClick={() => setUI({ graph: { ...graph, path: c.path, focus: c.id, shown: [c.id] } })}>
                   {c.label}
-                  {p.expression ? " =" : ""}
+                  {p.expression && <em className="g-formula" title={p.expression}>formula</em>}
                 </span>
                 {c.path === "transform.scale" && c.kind !== "y" && (c.kind === "xy" || splitScale) && (
                   <button className="g-split" title={c.kind === "xy" ? "Edit X and Y separately" : "Edit X and Y together when they are equal"} onClick={() => (setSplitScale(c.kind === "xy"), setUI({ keys: [] }))}>
                     {c.kind === "xy" ? "X=Y" : "X|Y"}
                   </button>
                 )}
-                <span className="pval">{c.kind === "progress" ? fmtVal(rawValueAt(p, time)) : fmtVal(curveAt(c, p, time))}</span>
+                <span className="pval">{c.kind === "progress" ? fmtVal(rawValueAt(p, time)) : fmtVal(hasFormula(p) ? formulaAt(c, formula(c)!, time) : curveAt(c, p, time))}</span>
                 <button title="Previous keyframe" onClick={() => jump(p, -1)}>‹</button>
                 <button className={onFrame(p, time) ? "on" : ""} title="Add or remove a keyframe at the playhead" onClick={() => toggleHere(c)}>◆</button>
                 <button title="Next keyframe" onClick={() => jump(p, 1)}>›</button>
@@ -450,13 +541,30 @@ export function GraphEditor({ body }: { body: React.RefObject<HTMLDivElement> })
                   <text x={4} y={Y(focus, v) - 3} className="g-label" style={{ fill: focus.color }}>{v}</text>
                 </g>
               ))}
-            {order.map((c) => (
-              <path key={c.id} d={curvePath(c)} className={`g-curve ${hasCurve(propOf(c)) ? "" : "still"} ${c === focus ? "" : "dim"}`} style={{ stroke: c.color }} data-curve-path={c.id} />
+            {order.map((c) => formula(c) && <path key={`f${c.id}`} d={formulaPath(c)} className={`g-curve ${c === focus ? "" : "dim"}`} style={{ stroke: c.color }} data-formula-path={c.id} />)}
+            {order.map((c) => (!formula(c) || hasCurve(propOf(c))) && (
+              <path key={c.id} d={curvePath(c)} className={`g-curve ${hasCurve(propOf(c)) && !formula(c) ? "" : "still"} ${c === focus ? "" : "dim"}`} style={{ stroke: c.color }} data-curve-path={c.id} />
             ))}
             <line x1={X(time)} x2={X(time)} y1={0} y2={size.h} className="g-playhead" />
             {order.map((c) => (
               <g key={c.id}>
                 {handles(c)}
+                {ghosts(c).map((k, i) => {
+                  const [x, y] = [X(k.t), Y(c, formulaAt(c, formula(c)!, k.t))];
+                  return (
+                    <path
+                      key={`g${i}`}
+                      d={`M${x} ${y - 6}L${x + 6} ${y}L${x} ${y + 6}L${x - 6} ${y}Z`}
+                      className="g-kf g-ghost"
+                      style={{ stroke: c.color }}
+                      data-ghost={`${c.id}#${i}`}
+                      onPointerDown={(e) => ghostDown(e, c, i)}
+                      onDoubleClick={(e) => e.stopPropagation()}
+                    >
+                      <title>Drag to turn the formula into keyframes</title>
+                    </path>
+                  );
+                })}
                 {propOf(c).keyframes?.map((k, i, all) => {
                   const [x, y] = [X(k.t), Y(c, keyValue(c, all, i))];
                   return (
@@ -477,7 +585,7 @@ export function GraphEditor({ body }: { body: React.RefObject<HTMLDivElement> })
             ))}
             {box && <rect x={box.x0} y={box.y0} width={box.x1 - box.x0} height={box.y1 - box.y0} className="ov-rubber" />}
           </svg>
-          {!animated.length && <div className="g-empty muted">{shown.length ? "Not animated yet. Double-click here, or press ◆, to add a keyframe." : "Turn on a property on the left to see its curve."}</div>}
+          {!animated.length && !shown.some((c) => formula(c)) && <div className="g-empty muted">{shown.length ? "Not animated yet. Double-click here, or press ◆, to add a keyframe." : "Turn on a property on the left to see its curve."}</div>}
         </div>
       </div>
     </div>
@@ -486,6 +594,6 @@ export function GraphEditor({ body }: { body: React.RefObject<HTMLDivElement> })
 
 /** Open the panel on everything this layer animates, or on its position when nothing is animated. */
 export function graphFor(layer: Layer): { layerId: string; path: string; shown: string[] | null } {
-  const first = rowsFor(layer).find((p) => hasCurve(getProp(layer, p)));
+  const first = withFormulas(layer, rowsFor(layer)).find((p) => hasCurve(getProp(layer, p)) || hasFormula(getProp(layer, p)));
   return { layerId: layer.id, path: first ?? "transform.position", shown: first ? null : ["transform.position"] };
 }

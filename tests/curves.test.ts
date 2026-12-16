@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 import { applyEase } from "../src/core/easing";
 import { Editor } from "../src/core/editor";
 import { evaluateComposition } from "../src/core/evaluate";
+import { rawValueAt } from "../src/core/interpolate";
+import { getProp } from "../src/core/props";
 import { parseProject, serializeProject } from "../src/core/project-io";
 import { lowerThirdProject } from "../src/core/samples";
 import type { Ease, Keyframe, Layer } from "../src/core/types";
 import { flattenReasons } from "../src/compiler/fusion";
-import { clampShift, curveAt, curvesFor, easeAtKeys, gridLines, splitEase, withPart } from "../src/ui/curves";
+import { clampShift, curveAt, curvesFor, easeAtKeys, formulaAt, formulaFor, formulaKeys, gridLines, readsKeyframes, withFormulas, splitEase, withPart } from "../src/ui/curves";
 
 const kf = (id: string, t: number, v: number | [number, number] | string, ease: Ease = { kind: "linear" }) => ({ id, t, v, ease }) as Keyframe;
 const label = (p: string) => p;
@@ -69,6 +71,66 @@ describe("keyframe edits", () => {
   it("axis lines are round numbers", () => {
     expect(gridLines(-3, 104)).toEqual([0, 25, 50, 75, 100]);
     expect(gridLines(5, 5)).toEqual([]);
+  });
+});
+
+describe("formulas", () => {
+  const setup = (expression: string, path = "transform.opacity") => {
+    const ed = new Editor(lowerThirdProject());
+    const comp = () => ed.project.compositions.find((c) => c.id === ed.project.activeCompId)!;
+    const id = (ed.dispatch({ type: "layer.add", layerType: "shape", opts: {} } as never).results[0] as { layerId: string }).layerId;
+    expect(ed.dispatch({ type: "prop.setExpression", layerId: id, path, expression } as never).error).toBeUndefined();
+    const layer = comp().layers.find((l) => l.id === id)!;
+    return { ed, comp: comp(), layer, f: formulaFor(ed.project, comp(), layer, path), c: curvesFor(layer, [path], label)[0] };
+  };
+
+  it("the curve matches what is rendered, frame by frame", () => {
+    const { ed, comp, layer, f, c } = setup("easeOut(ease(time, 1.1, 2.9, 0, 100), 10, 16, 0, 100) * easeOut(time, 3.0, 3.5, 1, 0.5)");
+    for (let i = 0; i < comp.duration * comp.fps; i += 7) {
+      const t = i / comp.fps;
+      const drawn = evaluateComposition(ed.project, comp, t).layers.find((l) => l.id === layer.id)!.opacity;
+      expect(formulaAt(c, f, t) / 100).toBeCloseTo(drawn, 6);
+    }
+    expect([0, 2.5, 4].map((t) => Math.round(formulaAt(c, f, t)))).toEqual([0, 100, 50]);
+    expect(formulaFor(ed.project, comp, layer, "transform.opacity")).toBe(f); // cached
+  });
+
+  it.each([
+    ["easeOut(ease(time, 1.1, 2.9, 0, 100), 10, 16, 0, 100) * easeOut(ease(time, 7.0, 7.9, 0, 100), 10, 16, 1, 0) * easeOut(time, 3.0, 3.5, 1, 0.5)", "transform.opacity", 8],
+    ["clamp(ease(time, 1.1, 2.9, 0, 100), 10, 100)", "trim.end", 6],
+    ["linear(time, 1, 2, 0, 100)", "transform.rotation", 2],
+    ["[easeOut(time, 0, 1, 0, 500), ease(time, 0.5, 2, 900, 100)]", "transform.position", 16],
+    ["wiggle(2, 30)", "transform.rotation", 200],
+    ["40", "transform.rotation", 1],
+  ])("keyframes made from %s follow it on every frame", (expression, path, most) => {
+    const { ed, comp, layer, f } = setup(expression, path);
+    const keys = formulaKeys(f);
+    expect(keys.length).toBeLessThanOrEqual(most);
+    const r = ed.dispatch([
+      { type: "prop.setKeyframes", layerId: layer.id, path, keyframes: keys },
+      { type: "prop.setExpression", layerId: layer.id, path, expression: null },
+    ]);
+    expect(r.error).toBeUndefined();
+    const now = getProp(ed.project.compositions.find((c) => c.id === comp.id)!.layers.find((l) => l.id === layer.id)!, path)!;
+    expect(now.expression).toBeUndefined();
+    const flat = (v: unknown) => (Array.isArray(v) ? v : [v]) as number[];
+    const size = Math.max(...flat(f.values[0]).map((_, d) => Math.max(...f.values.map((v) => flat(v)[d])) - Math.min(...f.values.map((v) => flat(v)[d]))));
+    f.values.forEach((v, i) => {
+      const got = flat(rawValueAt(now, i / comp.fps));
+      flat(v).forEach((x, d) => expect(Math.abs(got[d] - x)).toBeLessThan(size * 0.006 + 0.002));
+    });
+  });
+
+  it("lists formula-driven properties that have no row of their own", () => {
+    const { layer } = setup("linear(time, 0, 1, 0, 100)", "trim.end");
+    expect(withFormulas(layer, ["transform.opacity"])).toEqual(["transform.opacity", "trim.end"]);
+  });
+
+  it("splits a scale formula, which may differ in x and y, and knows when keyframes count", () => {
+    const { layer, f } = setup("[100, 50 + time * 10]", "transform.scale");
+    const [x, y] = curvesFor(layer, ["transform.scale"], label);
+    expect([formulaAt(x, f, 2), formulaAt(y, f, 2)].map(Math.round)).toEqual([100, 70]);
+    expect(["value * 2", 'loopOut("cycle")', "wiggle(2, 30)", "easeOut(time, 0, 1, 0, 100)"].map(readsKeyframes)).toEqual([true, true, true, false]);
   });
 });
 

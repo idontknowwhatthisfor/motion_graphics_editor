@@ -248,7 +248,10 @@ the selected layer as value curves (src/ui/curves.ts holds the pure logic). It
 shares the timeline's zoom and scroll so playheads align. X and Y of a Prop
 share keyframes and easing in the format, so their handles move together; an
 even scale is one "xy" curve. Adding a keyframe on a curve splits the bezier
-(`splitEase`). `layer.crop {left,right,top,bottom,softness}` (px, layer.update
+(`splitEase`). Properties with an expression show what it produces, sampled per
+frame and cached per project (`formulaFor`). Dragging a hollow point on such a
+curve swaps the expression for fitted keyframes (src/ui/fit.ts, within 0.4% of
+the range) in the same undo step. `layer.crop {left,right,top,bottom,softness}` (px, layer.update
 patch; null removes) is resolved as an extra "intersect" mask in evaluate.ts
 (src/core/crop.ts), so renderer and exporters needed no change; text has no
 box to crop, and Fusion export flattens cropped layers.
