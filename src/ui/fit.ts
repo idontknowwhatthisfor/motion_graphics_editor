@@ -78,9 +78,12 @@ export function fitKeyframes(values: AnimValue[], step: number): FitKey[] {
     }
     const det = aa * bb - ab * ab;
     if (det < 1e-9) return null;
-    const y1 = round((ap * bb - bp * ab) / det, 10000);
-    const y2 = round((bp * aa - ap * ab) / det, 10000);
-    if (Math.max(Math.abs(y1), Math.abs(y2)) > 3) return null; // handles far off the chart
+    // Between two breaks the motion never turns around, and handles inside 0..1 keep the easing that way too.
+    // Without this a short move could dip between frames, unseen until somebody stretches it.
+    const box = (y: number) => round(Math.min(1, Math.max(0, y)), 10000);
+    let y1 = box((ap * bb - bp * ab) / det);
+    const y2 = box((bp - ab * y1) / bb);
+    y1 = box((ap - ab * y2) / aa);
     const ease: Ease = { kind: "bezier", x1, y1, x2, y2 };
     return { ease, ...worst(i, j, (u) => applyEase(ease, u)) };
   };

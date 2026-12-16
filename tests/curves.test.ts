@@ -121,6 +121,21 @@ describe("formulas", () => {
     });
   });
 
+  it("fitted easing never dips or overshoots between frames, so stretching a move is safe", () => {
+    for (const len of [0.07, 0.13, 0.2, 0.5, 2]) {
+      const { f } = setup(`easeOut(ease(time, 1.11, 1.11 + ${len}, 0, 100), 10, 16, 0, 100) * ease(time, 4.03, 4.03 + ${len}, 1, 0)`);
+      for (const k of formulaKeys(f)) {
+        let last = 0;
+        for (let u = 0; u <= 1.0001; u += 0.01) {
+          const p = applyEase(k.ease, Math.min(1, u));
+          expect(p).toBeGreaterThanOrEqual(last - 1e-4);
+          expect(p).toBeLessThanOrEqual(1 + 1e-4);
+          last = p;
+        }
+      }
+    }
+  });
+
   it("lists formula-driven properties that have no row of their own", () => {
     const { layer } = setup("linear(time, 0, 1, 0, 100)", "trim.end");
     expect(withFormulas(layer, ["transform.opacity"])).toEqual(["transform.opacity", "trim.end"]);
