@@ -267,6 +267,9 @@ function loadBounds(): { width: number; height: number; x?: number; y?: number }
   }
 }
 
+/** The user asked to quit, not just to close the window. */
+let quitting = false;
+
 async function createWindow() {
   const bounds = loadBounds();
   win = new BrowserWindow({
@@ -291,23 +294,33 @@ async function createWindow() {
   });
   win.webContents.on("did-finish-load", () => openPaths(pendingOpen.splice(0)));
 
-  // Flush the autosave before the window closes.
+  // Flush the autosave before the window closes. Holding the window open also
+  // cancels a quit in progress (Cmd+Q), so finish that once the save is done.
+  const w = win;
+  quitting = false;
+  let saving = false;
   let flushed = false;
-  win.on("close", (e) => {
+  w.on("close", (e) => {
     try {
-      writeFileSync(stateFile(), JSON.stringify(win!.getBounds()));
+      writeFileSync(stateFile(), JSON.stringify(w.getBounds()));
     } catch {
       /* not fatal */
     }
-    if (flushed || !win || win.webContents.isLoading()) return;
+    if (flushed || w.webContents.isLoading()) return;
     e.preventDefault();
+    if (saving) return;
+    saving = true;
     const done = () => {
+      if (flushed) return;
       flushed = true;
-      win?.close();
+      clearTimeout(timer);
+      ipcMain.removeListener("mge:flushed", done);
+      if (quitting) app.quit();
+      else if (!w.isDestroyed()) w.close();
     };
-    ipcMain.once("mge:flushed", done);
-    setTimeout(done, 2000);
-    win.webContents.send("mge:menu", "flush-save");
+    ipcMain.on("mge:flushed", done);
+    const timer = setTimeout(done, 2000);
+    w.webContents.send("mge:menu", "flush-save");
   });
   win.on("closed", () => (win = null));
   await win.loadURL(baseUrl);
@@ -360,6 +373,7 @@ else {
   });
 }
 
+app.on("before-quit", () => (quitting = true));
 app.on("window-all-closed", () => {
   // Mac apps stay in the Dock with no window open; clicking the Dock icon opens a new one.
   if (process.platform !== "darwin") app.quit();

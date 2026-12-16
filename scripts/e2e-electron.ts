@@ -118,8 +118,31 @@ await new Promise((r) => setTimeout(r, 2500));
 const saved = JSON.parse(readFileSync(f, "utf8"));
 check(statSync(f).mtimeMs > before && saved.compositions[0].layers.some((l: { type: string }) => l.type === "null"), "closing the window saves the latest edit");
 
+// Mac: closing the window leaves the app in the Dock; one Cmd+Q saves and quits.
+const proc = app.process();
+if (process.platform === "darwin") {
+  check(proc.exitCode === null, "closing the window does not quit the app");
+  const reopened = app.waitForEvent("window");
+  await app.evaluate(({ app }) => void app.emit("activate"));
+  const page2 = await reopened;
+  page2.on("pageerror", (e) => errors.push(String(e)));
+  await page2.locator(".card[data-project=elsewhere]").click();
+  await page2.waitForSelector(".tl-row.layer");
+  const nulls = () => JSON.parse(readFileSync(f, "utf8")).compositions[0].layers.filter((l: { type: string }) => l.type === "null").length;
+  const had = nulls();
+  await click("add:null");
+  await page2.waitForTimeout(200);
+  const exited = new Promise<boolean>((r) => {
+    proc.once("exit", () => r(true));
+    setTimeout(() => r(false), 8000);
+  });
+  await app.evaluate(({ app }) => setTimeout(() => app.quit(), 50)); // what Cmd+Q does
+  check(await exited, "one Cmd+Q quits the app");
+  check(nulls() === had + 1, "and saves the latest edit first");
+}
+
 check(errors.length === 0, `no page errors${errors.length ? ": " + errors.join(" | ") : ""}`);
-await app.close();
+if (proc.exitCode === null) await app.close();
 rmSync(join(ROOT, "projects/elsewhere"), { recursive: true, force: true });
 rmSync(join(ROOT, "projects/e2e-app"), { recursive: true, force: true });
 console.log(failed ? `${failed} check(s) failed` : "All app checks passed.");
