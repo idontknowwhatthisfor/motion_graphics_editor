@@ -49,6 +49,11 @@ textarea { width: 100%; resize: vertical; }
 .home-actions button, .home-actions select, .home-actions input { padding: 6px 10px; }
 .home-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 16px; }
 .card { display: flex; flex-direction: column; gap: 4px; padding: 0 0 10px; text-align: left; background: var(--panel); border-radius: 8px; overflow: hidden; }
+.card-wrap { position: relative; display: grid; min-width: 0; }
+.card-trash { position: absolute; top: 6px; right: 6px; display: inline-flex; padding: 4px; border-radius: 4px; color: var(--muted); background: rgba(15,17,21,.75); opacity: .55; }
+.card-wrap:hover .card-trash, .card-trash:focus-visible { opacity: 1; }
+.card-trash:hover { color: #f87171; border-color: #f87171; }
+.danger { background: #b91c1c; border-color: #b91c1c; color: #fff; }
 .card:hover:not(:disabled) { border-color: var(--accent2); }
 .card:focus-visible { outline: 2px solid var(--accent2); outline-offset: 2px; }
 .card-name { padding: 6px 10px 0; font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -131,6 +131,24 @@ export async function renameProject(to: string): Promise<boolean> {
   return true;
 }
 
+/** Move a project's folder (with its versions and media) to the Trash. Only from the project list. */
+export async function trashProject(name: string): Promise<boolean> {
+  // Let a running save finish first, or it would recreate the folder.
+  while (getUI().saveState === "saving") await new Promise((r) => setTimeout(r, 50));
+  const r = await fetch(`/api/project?name=${encodeURIComponent(name)}`, { method: "DELETE" }).catch(() => null);
+  if (!r?.ok) {
+    toast(`Could not move "${name}" to the Trash: ${r ? (await r.json()).error : "the project store is offline"}`, "error");
+    return false;
+  }
+  try {
+    if (localStorage.getItem("mge:last") === name) localStorage.removeItem("mge:last");
+  } catch {
+    /* private mode */
+  }
+  toast(`"${name}" is in the Trash`);
+  return true;
+}
+
 export async function listVersions(): Promise<string[]> {
   const r = await fetch(`/api/versions?name=${encodeURIComponent(getUI().projectName)}`);
   return r.ok ? r.json() : [];

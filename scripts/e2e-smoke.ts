@@ -12,6 +12,9 @@ import { serializeProject } from "../src/core/project-io";
 import { lowerThirdProject } from "../src/core/samples";
 
 const out = join(ROOT, "renders/e2e");
+const trash = join(ROOT, ".cache/e2e-trash"); // instead of kp's real Trash
+rmSync(trash, { recursive: true, force: true });
+process.env.MGE_TRASH = trash;
 mkdirSync(out, { recursive: true });
 const server = await createServer({ configFile: join(ROOT, "vite.config.ts"), server: { port: 5199, strictPort: false }, logLevel: "error" });
 await server.listen();
@@ -440,7 +443,25 @@ await page.locator(".topbar button", { hasText: "Projects" }).click();
 await page.waitForSelector("[data-testid=home] .card");
 check((await page.locator(".card").first().getAttribute("data-project")) === "e2e-renamed" && (await page.locator(".card .badge").count()) === 1,
   "Projects goes back to the list with this project first, marked Last opened");
+// Move to Trash: asks first, moves the whole folder, touches nothing else
+const others = (await listed()).map((p) => p.name).filter((n) => n !== "e2e-renamed").sort();
+const bin = page.locator(".card-wrap", { has: page.locator(".card[data-project=e2e-renamed]") }).locator(".card-trash");
+await bin.click();
+check((await page.locator("[data-testid=trash-dialog]").innerText()).includes("e2e-renamed"), "the bin asks first and names the project");
+await page.screenshot({ path: join(out, "04-trash.png") });
+await page.keyboard.press("Escape");
+check((await page.locator("[data-testid=trash-dialog]").count()) === 0 && existsSync(join(ROOT, "projects/e2e-renamed/project.json")), "Escape keeps the project");
+await bin.click();
+await page.locator(".modal button.danger").click();
+await page.locator(".card[data-project=e2e-renamed]").waitFor({ state: "detached" });
+check(!existsSync(join(ROOT, "projects/e2e-renamed")) && existsSync(join(trash, "e2e-renamed/project.json")) && existsSync(join(trash, "e2e-renamed/versions")), "Move to Trash moves the folder, versions included");
+check(JSON.stringify((await listed()).map((p) => p.name).sort()) === JSON.stringify(others), "every other project is still there");
+const del = async (q: string) => (await fetch(`${url}api/project${q}`, { method: "DELETE" })).status;
+check((await Promise.all(["", "?name=", "?name=..", "?name=.e2e-taken", "?name=e2e-taken%2F..", "?name=nope-nope"].map(del))).every((s) => s === 404) && existsSync(join(ROOT, "projects/e2e-taken")), "odd or missing names are refused");
+await page.waitForTimeout(5500); // longer than the autosave
+check(!existsSync(join(ROOT, "projects/e2e-renamed")), "autosave does not bring it back");
 for (const n of ["e2e-renamed", "e2e-taken"]) rmSync(join(ROOT, "projects", n), { recursive: true, force: true });
+rmSync(trash, { recursive: true, force: true });
 
 await page.screenshot({ path: join(out, "03-edited.png") });
 check(errors.length === 0, `no browser errors${errors.length ? ": " + errors.join(" | ") : ""}`);

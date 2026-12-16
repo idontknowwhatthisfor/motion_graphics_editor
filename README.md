@@ -53,6 +53,8 @@ DaVinci Resolve over a coloured clip and check the edges.
 
 ## Everyday use
 
+- Project list: the bin on a project's card moves its folder (versions and
+  media included) to the Mac's Trash, after asking.
 - Select tool (V), one layer selected: drag the square handles to scale (Shift
   keeps proportions) and the round one to rotate (Shift: 15° steps). Both turn
   around the anchor point, which the anchor tool (Y) moves without moving the

@@ -8,7 +8,8 @@ import { evaluateComposition } from "../core/evaluate";
 import { parseProject } from "../core/project-io";
 import type { Asset, Project } from "../core/types";
 import { SvgRenderer } from "../render/renderer";
-import { createProject, freeName, listLibrary, listProjects, newFromTemplate, openProject, openSample } from "./api";
+import { createProject, freeName, listLibrary, listProjects, newFromTemplate, openProject, openSample, trashProject } from "./api";
+import { Modal } from "./Panels";
 import { toast } from "./state";
 
 type Entry = { name: string; modified: number };
@@ -41,7 +42,7 @@ function Thumbnail({ name, project }: { name: string; project: Project }) {
   return <div className="thumb-svg" ref={ref} />;
 }
 
-function ProjectCard({ entry, last }: { entry: Entry; last: boolean }) {
+function ProjectCard({ entry, last, onTrash }: { entry: Entry; last: boolean; onTrash: () => void }) {
   const [project, setProject] = useState<Project | null | "error">(null);
   useEffect(() => {
     fetch(`/api/project?name=${encodeURIComponent(entry.name)}`)
@@ -51,6 +52,7 @@ function ProjectCard({ entry, last }: { entry: Entry; last: boolean }) {
   }, [entry.name, entry.modified]);
   const comp = project && project !== "error" ? (project.compositions.find((c) => c.id === project.activeCompId) ?? project.compositions[0]) : null;
   return (
+    <div className="card-wrap">
     <button className="card" data-project={entry.name} onClick={() => openProject(entry.name).then((ok) => ok || toast(`Cannot open ${entry.name}`, "error"))}>
       <div className="thumb">
         {project && project !== "error" && <Thumbnail name={entry.name} project={project} />}
@@ -63,6 +65,43 @@ function ProjectCard({ entry, last }: { entry: Entry; last: boolean }) {
         {comp && ` · ${comp.width}×${comp.height} · ${+comp.duration.toFixed(2)} s`}
       </div>
     </button>
+    <button className="card-trash" title="Move to Trash" aria-label={`Move ${entry.name} to the Trash`} onClick={onTrash}>
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 10v6M14 10v6" />
+      </svg>
+    </button>
+    </div>
+  );
+}
+
+function TrashDialog({ name, onClose, onDone }: { name: string; onClose: () => void; onDone: () => void }) {
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onClose]);
+  return (
+    <Modal title="Move to Trash?" onClose={onClose}>
+      <div className="pad" data-testid="trash-dialog">
+        <p><strong>{name}</strong> and its saved versions and imported media will move to the Trash.</p>
+        <p className="muted">You can put it back from the Trash until you empty it. Exported videos stay in renders/.</p>
+      </div>
+      <div className="modal-foot">
+        <button autoFocus onClick={onClose}>Cancel</button>
+        <button
+          className="danger"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            if (await trashProject(name)) onDone();
+            onClose();
+          }}
+        >
+          Move to Trash
+        </button>
+      </div>
+    </Modal>
   );
 }
 
@@ -71,6 +110,7 @@ export function Home() {
   const [templates, setTemplates] = useState<Entry[]>([]);
   const [query, setQuery] = useState("");
   const [newName, setNewName] = useState("");
+  const [trashing, setTrashing] = useState<string | null>(null);
   let last: string | null = null;
   try {
     last = localStorage.getItem("mge:last");
@@ -134,13 +174,14 @@ export function Home() {
           <>
             <div className="home-grid">
               {shown.map((p) => (
-                <ProjectCard key={p.name} entry={p} last={p.name === last} />
+                <ProjectCard key={p.name} entry={p} last={p.name === last} onTrash={() => setTrashing(p.name)} />
               ))}
             </div>
             {shown.length === 0 && <p className="muted">No project matches "{query}".</p>}
           </>
         )}
       </div>
+      {trashing && <TrashDialog name={trashing} onClose={() => setTrashing(null)} onDone={() => listProjects().then(setProjects)} />}
     </div>
   );
 }

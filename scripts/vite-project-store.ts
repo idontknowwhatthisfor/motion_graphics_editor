@@ -17,6 +17,7 @@ import { basename, extname, join, resolve } from "node:path";
 import type { Plugin, ViteDevServer } from "vite";
 import { attachBridge } from "./bridge";
 import type { ExportFormat } from "./lib/node-export";
+import { moveToTrash } from "./lib/trash";
 
 const VERSION_EVERY_MS = 2 * 60 * 1000;
 const MAX_VERSIONS = 60;
@@ -70,6 +71,8 @@ function json(res: ServerResponse, code: number, data: unknown) {
 
 interface ExportJob {
   id: string;
+  /** Folder of the project being exported. */
+  dir: string;
   status: "running" | "done" | "failed" | "cancelled";
   done: number;
   total: number;
@@ -166,6 +169,15 @@ export function createStoreMiddleware(cfg: { root: string; bridgeToken: () => st
         }
         return json(res, 200, { ok: true, savedAt: Date.now() });
       }
+      // DELETE (not POST), so another website cannot send it without the browser asking this server first.
+      if (path === "/api/project" && req.method === "DELETE") {
+        // safeName() changes odd names; trashing whatever it came up with could hit another project.
+        if (url.searchParams.get("name") !== name || !existsSync(join(dir, "project.json"))) return json(res, 404, { error: "no such project" });
+        if ([...jobs.values()].some((j) => j.status === "running" && j.dir.toLowerCase() === dir.toLowerCase()))
+          return json(res, 409, { error: "it is being exported; wait for that to finish or cancel it" });
+        await moveToTrash(dir);
+        return json(res, 200, { ok: true });
+      }
       if (path === "/api/rename" && req.method === "POST") {
         const target = join(PROJECTS, safeName(url.searchParams.get("to") ?? ""));
         if (!existsSync(join(dir, "project.json"))) return json(res, 404, { error: "no such project" });
@@ -258,7 +270,7 @@ export function createStoreMiddleware(cfg: { root: string; bridgeToken: () => st
         const ext: string = EXPORT_EXT[opts.format];
         mkdirSync(RENDERS, { recursive: true });
         const out = join(RENDERS, `${name}-${safeName(comp?.name ?? "comp")}-${Date.now()}${ext}`);
-        const job: ExportJob = { id: `job_${Date.now()}`, status: "running", done: 0, total: 0, out, abort: new AbortController() };
+        const job: ExportJob = { id: `job_${Date.now()}`, dir, status: "running", done: 0, total: 0, out, abort: new AbortController() };
         jobs.set(job.id, job);
         exportDirect(project, dir, opts.compId, {
           format: opts.format,
@@ -281,8 +293,9 @@ export function createStoreMiddleware(cfg: { root: string; bridgeToken: () => st
       if (path === "/api/export/status" && req.method === "GET") {
         const job = jobs.get(url.searchParams.get("id") ?? "");
         if (!job) return json(res, 404, { error: "no such job" });
-        const { abort: _a, ...rest } = job;
+        const { abort: _a, dir: _d, ...rest } = job;
         void _a;
+        void _d;
         return json(res, 200, rest);
       }
       if (path === "/api/export/cancel" && req.method === "POST") {

@@ -81,7 +81,7 @@ export function ClaudePanel() {
 }
 
 // ---------- dialogs ----------
-function Modal({ title, children, onClose }: { title: string; children: React.ReactNode; onClose: () => void }) {
+export function Modal({ title, children, onClose }: { title: string; children: React.ReactNode; onClose: () => void }) {
   return (
     <div className="modal-bg" onPointerDown={onClose}>
       <div className="modal" onPointerDown={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>

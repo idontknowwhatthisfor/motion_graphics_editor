@@ -256,6 +256,11 @@ patch; null removes) is resolved as an extra "intersect" mask in evaluate.ts
 (src/core/crop.ts), so renderer and exporters needed no change; text has no
 box to crop, and Fusion export flattens cropped layers.
 
+Move to Trash (Dec 2026, kp asked): the bin on a project card sends DELETE
+/api/project, which moves the folder with scripts/lib/trash.ts (/usr/bin/trash;
+MGE_TRASH redirects it in tests). Refused for names safeName() would change and
+while that project exports. Nothing in the app deletes projects for good.
+
 Milestone 2 (P1) is complete. Then, in PRD order:
 1. Resolve-ready export polish and Gate 1 (kp finishes a 15 s overlay by hand).
 2. Mask path and gradient handles in the viewer; local font list.
