@@ -261,6 +261,15 @@ Move to Trash (Dec 2026, kp asked): the bin on a project card sends DELETE
 MGE_TRASH redirects it in tests). Refused for names safeName() would change and
 while that project exports. Nothing in the app deletes projects for good.
 
+Store safety (Dec 2026, tests/store.test.ts): a PUT of project.json carries
+`base`, the revision (mtime-size) the window opened or last saved; an older one
+gets 409 and ui.saveState "conflict", and src/ui/ConflictDialog.tsx asks (keep
+both, use the other, replace). Saves and renames run in turn (`inTurn` in
+api.ts); use `leaveProject()` before switching projects and `saveBeforeClose()`
+when closing (keeps both). Scripts may PUT without `base`. Non-GET /api calls
+from another Origin are refused. Look folders up with `folderName()`, never
+safeName(): Finder-made names may hold accents.
+
 Milestone 2 (P1) is complete. Then, in PRD order:
 1. Resolve-ready export polish and Gate 1 (kp finishes a 15 s overlay by hand).
 2. Mask path and gradient handles in the viewer; local font list.

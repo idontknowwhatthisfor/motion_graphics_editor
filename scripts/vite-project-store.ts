@@ -27,6 +27,23 @@ const safeName = (s: string) =>
     .replace(/[^a-zA-Z0-9 _.-]/g, "_")
     .replace(/^\.+/, "")
     .slice(0, 80) || "untitled";
+/** The folder a project is in. One that exists is used as it is named (Finder allows "Café"); new ones get a safe name. */
+export function folderName(projects: string, raw: string): string {
+  const want = raw.normalize("NFC");
+  const found = readdirSync(projects, { withFileTypes: true }).find((d) => d.isDirectory() && !d.name.startsWith(".") && d.name.normalize("NFC") === want);
+  return found?.name ?? safeName(raw);
+}
+/** Changes whenever project.json is written; a save names the one it started from. */
+function revision(file: string): string | null {
+  if (!existsSync(file)) return null;
+  const s = statSync(file);
+  return `${s.mtimeMs}-${s.size}`;
+}
+/** A browser names the page a request comes from. Other websites may not change anything here. */
+function fromOtherSite(req: IncomingMessage): boolean {
+  const origin = req.headers.origin;
+  return origin ? origin !== `http://${req.headers.host}` : req.headers["sec-fetch-site"] === "cross-site";
+}
 /** Whether a video file carries sound (ffprobe); null when it cannot be checked. */
 function hasAudioTrack(file: string): boolean | null {
   if (!/\.(mp4|mov|m4v|webm)$/i.test(file)) return null;
@@ -107,6 +124,8 @@ export function createStoreMiddleware(cfg: { root: string; bridgeToken: () => st
     const hostname = (req.headers.host ?? "").replace(/:\d+$/, "");
     if ((path.startsWith("/api/") || path.startsWith("/projects/")) && !["127.0.0.1", "localhost"].includes(hostname))
       return json(res, 403, { error: "local access only" });
+    if (path.startsWith("/api/") && req.method !== "GET" && req.method !== "HEAD" && fromOtherSite(req))
+      return json(res, 403, { error: "refused: this request came from another website" });
     try {
       if (path === "/api/bridge-info" && req.method === "GET")
         return json(res, 200, { token: cfg.bridgeToken(), native: !!process.versions.electron });
@@ -134,7 +153,8 @@ export function createStoreMiddleware(cfg: { root: string; bridgeToken: () => st
         return createReadStream(file).pipe(res);
       }
       if (!path.startsWith("/api/")) return next();
-      const name = safeName(url.searchParams.get("name") ?? "");
+      const asked = url.searchParams.get("name") ?? "";
+      const name = folderName(PROJECTS, asked);
       const dir = join(PROJECTS, name);
 
       if (path === "/api/projects" && req.method === "GET") {
@@ -148,13 +168,28 @@ export function createStoreMiddleware(cfg: { root: string; bridgeToken: () => st
         const f = join(dir, "project.json");
         if (!existsSync(f)) return json(res, 404, { error: "no such project" });
         res.setHeader("content-type", "application/json");
+        res.setHeader("x-mge-revision", revision(f)!);
         return res.end(readFileSync(f));
       }
       if (path === "/api/project" && req.method === "PUT") {
         const data = await body(req, 200 * 1024 * 1024);
         JSON.parse(data.toString("utf8")); // refuse invalid JSON
-        mkdirSync(join(dir, "versions"), { recursive: true });
         const f = join(dir, "project.json");
+        // `base`: the revision this window opened or last saved ("none" for a new project). When the
+        // file has moved on since, another window saved it, and writing would throw that work away.
+        const base = url.searchParams.get("base");
+        const now = revision(f);
+        if (base !== null && base !== (now ?? "none")) {
+          if (now && readFileSync(f).equals(data)) return json(res, 200, { ok: true, savedAt: Date.now(), revision: now });
+          if (url.searchParams.get("force") !== "1")
+            return json(res, 409, { error: now ? "the project was changed in another window" : "the project was moved or deleted", conflict: now ? "changed" : "gone" });
+          // Replacing it on purpose still keeps the other copy in the version history.
+          if (now) {
+            mkdirSync(join(dir, "versions"), { recursive: true });
+            writeFileSync(join(dir, "versions", `${new Date(Date.now() - 1).toISOString().replace(/[:.]/g, "-")}.json`), readFileSync(f));
+          }
+        }
+        mkdirSync(join(dir, "versions"), { recursive: true });
         const tmp = f + ".tmp";
         writeFileSync(tmp, data);
         renameSync(tmp, f); // atomic replace: a crash never leaves half a file
@@ -167,12 +202,22 @@ export function createStoreMiddleware(cfg: { root: string; bridgeToken: () => st
           writeFileSync(join(dir, "versions", `${new Date().toISOString().replace(/[:.]/g, "-")}.json`), data);
           for (const old of versions.slice(0, Math.max(0, versions.length + 1 - MAX_VERSIONS))) unlinkSync(join(dir, "versions", old));
         }
-        return json(res, 200, { ok: true, savedAt: Date.now() });
+        return json(res, 200, { ok: true, savedAt: Date.now(), revision: revision(f) });
+      }
+      if (path === "/api/revision" && req.method === "GET") return json(res, 200, { revision: revision(join(dir, "project.json")) });
+      // A new folder with this project's media, for saving a second copy next to it.
+      if (path === "/api/copy" && req.method === "POST") {
+        const stem = `${safeName(name).slice(0, 70)}-copy`;
+        let to = stem;
+        for (let i = 2; existsSync(join(PROJECTS, to)); i++) to = `${stem}-${i}`;
+        mkdirSync(join(PROJECTS, to, "versions"), { recursive: true });
+        if (existsSync(join(dir, "assets"))) cpSync(join(dir, "assets"), join(PROJECTS, to, "assets"), { recursive: true });
+        return json(res, 200, { name: to });
       }
       // DELETE (not POST), so another website cannot send it without the browser asking this server first.
       if (path === "/api/project" && req.method === "DELETE") {
         // safeName() changes odd names; trashing whatever it came up with could hit another project.
-        if (url.searchParams.get("name") !== name || !existsSync(join(dir, "project.json"))) return json(res, 404, { error: "no such project" });
+        if (asked.normalize("NFC") !== name.normalize("NFC") || !existsSync(join(dir, "project.json"))) return json(res, 404, { error: "no such project" });
         if ([...jobs.values()].some((j) => j.status === "running" && j.dir.toLowerCase() === dir.toLowerCase()))
           return json(res, 409, { error: "it is being exported; wait for that to finish or cancel it" });
         await moveToTrash(dir);
@@ -238,7 +283,7 @@ export function createStoreMiddleware(cfg: { root: string; bridgeToken: () => st
         }
         if (path === "/api/library/save-template" && req.method === "POST") {
           // Copies the saved project (and its assets) into the template library.
-          const from = join(PROJECTS, safeName(url.searchParams.get("from") ?? ""));
+          const from = join(PROJECTS, folderName(PROJECTS, url.searchParams.get("from") ?? ""));
           if (!existsSync(join(from, "project.json"))) return json(res, 400, { error: "Save the project first" });
           const target = join(LIBRARY.template, safeName(url.searchParams.get("name") ?? "template"));
           mkdirSync(target, { recursive: true });
@@ -269,7 +314,7 @@ export function createStoreMiddleware(cfg: { root: string; bridgeToken: () => st
         if (!EXPORT_FORMATS.includes(opts.format)) return json(res, 400, { error: `Unknown format: ${opts.format}` });
         const ext: string = EXPORT_EXT[opts.format];
         mkdirSync(RENDERS, { recursive: true });
-        const out = join(RENDERS, `${name}-${safeName(comp?.name ?? "comp")}-${Date.now()}${ext}`);
+        const out = join(RENDERS, `${safeName(name)}-${safeName(comp?.name ?? "comp")}-${Date.now()}${ext}`);
         const job: ExportJob = { id: `job_${Date.now()}`, dir, status: "running", done: 0, total: 0, out, abort: new AbortController() };
         jobs.set(job.id, job);
         exportDirect(project, dir, opts.compId, {

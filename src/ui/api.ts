@@ -15,19 +15,41 @@ export async function listProjects(): Promise<{ name: string; modified: number }
   return r.ok ? r.json() : [];
 }
 
-export async function saveProject(opts: { version?: boolean } = {}): Promise<boolean> {
+/** The saved copy this window's work is based on (see `base` in the store's PUT). */
+let disk: { name: string; revision: string } | null = null;
+
+// Saves and renames run one after another: overlapping ones would look like somebody else's changes.
+let queue: Promise<unknown> = Promise.resolve();
+function inTurn<T>(job: () => Promise<T>): Promise<T> {
+  const r = queue.then(job);
+  queue = r.catch(() => undefined);
+  return r;
+}
+
+export const saveProject = (opts: { version?: boolean; force?: boolean } = {}): Promise<boolean> => inTurn(() => saveNow(opts));
+
+async function saveNow(opts: { version?: boolean; force?: boolean }): Promise<boolean> {
   // On the project list the editor holds no open project (at launch it is the
   // built-in sample), so there is nothing to save and no folder to overwrite.
   if (getUI().screen !== "editor") return true;
+  // Another window's work is in the way until the user picks what to keep.
+  if (getUI().saveState === "conflict" && !opts.force) return false;
   const name = getUI().projectName;
   setUI({ saveState: "saving" });
   const rev = editor.revision;
   try {
-    const r = await fetch(`/api/project?name=${encodeURIComponent(name)}${opts.version ? "&version=1" : ""}`, {
+    const base = disk?.name === name ? disk.revision : "none";
+    const r = await fetch(`/api/project?name=${encodeURIComponent(name)}&base=${encodeURIComponent(base)}${opts.version ? "&version=1" : ""}${opts.force ? "&force=1" : ""}`, {
       method: "PUT",
       body: serializeProject(editor.project),
     });
-    if (!r.ok) throw new Error((await r.json()).error);
+    const j = await r.json();
+    if (j.conflict) {
+      setUI({ saveState: "conflict", conflict: j.conflict, playing: false });
+      return false;
+    }
+    if (!r.ok) throw new Error(j.error);
+    disk = { name, revision: j.revision };
     setUI({ saveState: editor.revision === rev ? "saved" : "dirty", diskName: name });
     try {
       localStorage.setItem("mge:last", name);
@@ -47,10 +69,53 @@ export async function saveProject(opts: { version?: boolean } = {}): Promise<boo
   }
 }
 
+/** Save what is open before switching away. False: another window changed it, and the user must choose first. */
+export async function leaveProject(): Promise<boolean> {
+  if (getUI().screen !== "editor") return true;
+  if (getUI().saveState !== "saved") await saveProject();
+  return getUI().saveState !== "conflict";
+}
+
+/** Keep this window's work as a project of its own, next to the one another window changed. */
+export async function saveAsCopy(): Promise<boolean> {
+  const from = getUI().projectName;
+  const r = await fetch(`/api/copy?name=${encodeURIComponent(from)}`, { method: "POST" }).catch(() => null);
+  if (!r?.ok) {
+    toast("Could not make a copy: the project store is offline", "error");
+    return false;
+  }
+  const { name } = await r.json();
+  setUI({ projectName: name, diskName: null, saveState: "dirty" });
+  const ok = await saveProject({ version: true });
+  if (ok) toast(`Your version is now "${name}"`);
+  return ok;
+}
+
+/** The window is about to close, so there is nobody to ask: keep both versions. */
+export async function saveBeforeClose(): Promise<void> {
+  if (!(await leaveProject())) await saveAsCopy();
+}
+
+/** Back in this window: if another one saved the project meanwhile and nothing here is unsaved, show the newer copy. */
+export async function refreshIfStale(): Promise<void> {
+  const idle = () => getUI().screen === "editor" && getUI().saveState === "saved" && !getUI().dialog && disk?.name === getUI().projectName;
+  if (!idle()) return;
+  const { name, revision } = disk!;
+  const r = await fetch(`/api/revision?name=${encodeURIComponent(name)}`).catch(() => null);
+  const now = r?.ok ? (await r.json()).revision : null;
+  if (!now || now === revision || !idle() || disk?.revision !== revision) return;
+  const { time } = getUI();
+  if (await openProject(name)) {
+    setUI({ time });
+    toast("Reloaded: this project was changed in another window");
+  }
+}
+
 export async function openProject(name: string): Promise<boolean> {
   const r = await fetch(`/api/project?name=${encodeURIComponent(name)}`);
   if (!r.ok) return false;
   const p = parseProject(await r.text());
+  disk = { name, revision: r.headers.get("x-mge-revision") ?? "" };
   setUI({ projectName: name, diskName: name, selection: [], keys: [], time: 0, screen: "editor", dialog: null });
   editor.load(p);
   setUI({ saveState: "saved" });
@@ -68,6 +133,8 @@ async function startProject(p: Project, name: string): Promise<boolean> {
     toast(`A project named "${name}" already exists`, "error");
     return false;
   }
+  if (!(await leaveProject())) return false;
+  disk = null;
   editor.load(p);
   setUI({ projectName: name, diskName: null, selection: [], keys: [], time: 0, screen: "editor", dialog: null, saveState: "dirty" });
   return saveProject();
@@ -85,7 +152,7 @@ export async function openSample(): Promise<boolean> {
 /** Back to the project list, saving what is open first. */
 export async function goHome(): Promise<void> {
   if (getUI().screen !== "editor") return;
-  if (getUI().saveState !== "saved") await saveProject();
+  if (!(await leaveProject())) return;
   setUI({ screen: "home", dialog: null, playing: false });
 }
 
@@ -109,10 +176,14 @@ export async function renameProject(to: string): Promise<boolean> {
     toast(`A project named "${to}" already exists`, "error");
     return false;
   }
-  // Let a running save finish first, or it would recreate the old folder.
-  while (getUI().saveState === "saving") await new Promise((r) => setTimeout(r, 50));
+  // In turn with the saves: a running one would recreate the old folder.
+  return inTurn(() => renameNow(from, to));
+}
+async function renameNow(from: string, to: string): Promise<boolean> {
   const { diskName, saveState } = getUI();
+  if (saveState === "conflict") return false;
   if (diskName === from) {
+    const rev = editor.revision;
     setUI({ saveState: "saving" }); // holds the autosave off during the move
     const r = await fetch(`/api/rename?name=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`, { method: "POST" }).catch(() => null);
     if (!r?.ok) {
@@ -120,7 +191,8 @@ export async function renameProject(to: string): Promise<boolean> {
       toast(`Rename failed: ${r ? (await r.json()).error : "the project store is offline"}`, "error");
       return false;
     }
-    setUI({ projectName: to, diskName: to, saveState });
+    if (disk?.name === from) disk = { ...disk, name: to };
+    setUI({ projectName: to, diskName: to, saveState: editor.revision === rev ? saveState : "dirty" });
   } else setUI({ projectName: to, saveState: "dirty" });
   try {
     localStorage.setItem("mge:last", to);
@@ -182,7 +254,7 @@ export interface ExportRequest {
   width?: number;
 }
 export async function startExport(req: ExportRequest): Promise<{ id: string; out: string }> {
-  await saveProject();
+  if (!(await saveProject()) && getUI().saveState === "conflict") throw new Error("This project was changed in another window. Choose which version to keep first.");
   const r = await fetch(`/api/export?name=${encodeURIComponent(getUI().projectName)}`, {
     method: "POST",
     body: JSON.stringify({ ...req, compId: editor.project.activeCompId }),
@@ -220,6 +292,7 @@ export async function saveAsTemplate(name: string): Promise<void> {
 }
 /** Make a new project from a template and open it. */
 export async function newFromTemplate(template: string, as: string): Promise<string> {
+  if (!(await leaveProject())) throw new Error("This project was changed in another window. Choose which version to keep first.");
   const r = await fetch(`/api/library/use-template?name=${encodeURIComponent(template)}&as=${encodeURIComponent(as)}`, { method: "POST" });
   if (!r.ok) throw new Error((await r.json()).error);
   const { name } = await r.json();

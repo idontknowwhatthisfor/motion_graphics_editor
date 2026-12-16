@@ -2,10 +2,11 @@ import { useEffect, useState } from "react";
 import { COMP_PRESETS, FPS_PRESETS } from "../core/factory";
 import type { BrandKit, Project, TemplateField, Vec2 } from "../core/types";
 import { getProp, listProps } from "../core/props";
+import { ConflictDialog } from "./ConflictDialog";
 import { cancelExport, exportStatus, listLibrary, loadBrandKit, newFromTemplate, saveAsTemplate, saveBrandKit, listVersions, loadVersion, saveProject, startExport, type ExportRequest } from "./api";
 import { native } from "./native";
 import { answerExportRequest, resumeClaude, stopClaude } from "./bridge-client";
-import { activeComp, editor, findLayer, run, setUI, toast, useEditorRevision, useProject, useUI } from "./state";
+import { activeComp, editor, findLayer, getUI, run, setUI, toast, useEditorRevision, useProject, useUI } from "./state";
 
 // ---------- Claude: change sets, status, audit (CL-06, CL-07) ----------
 export function ClaudePanel() {
@@ -266,7 +267,7 @@ function VersionsDialog() {
               key={v}
               onClick={async () => {
                 if (!window.confirm(`Restore ${v}? Your current state is saved as a version first.`)) return;
-                await saveProject({ version: true });
+                if (!(await saveProject({ version: true })) && getUI().saveState === "conflict") return;
                 const p: Project = await loadVersion(v);
                 editor.load(p);
                 close();
@@ -484,8 +485,10 @@ function TemplateDialog() {
 }
 
 export function Dialogs() {
+  const conflict = useUI((s) => s.saveState === "conflict");
   const dialog = useUI((s) => s.dialog);
   const exportRequest = useUI((s) => s.exportRequest);
+  if (conflict) return <ConflictDialog />;
   if (exportRequest) return <ExportApproval />;
   if (dialog === "comp") return <CompForm isNew={false} />;
   if (dialog === "newComp") return <CompForm isNew />;

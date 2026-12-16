@@ -3,7 +3,7 @@ import type { Asset } from "../core/types";
 import type { MakeLayerOpts } from "../core/factory";
 import { newId } from "../core/id";
 import { compContains } from "../core/commands";
-import { goHome, openProject, openSample, renameProject, saveProject, uploadAsset } from "./api";
+import { goHome, leaveProject, openProject, openSample, refreshIfStale, renameProject, saveBeforeClose, saveProject, uploadAsset } from "./api";
 import { Home } from "./Home";
 import { startBridge } from "./bridge-client";
 import { Inspector } from "./Inspector";
@@ -132,7 +132,7 @@ function menuCommand(id: string) {
     case "save-version":
       return void saveProject({ version: true }).then((ok) => ok && toast("Saved"));
     case "flush-save":
-      return void (getUI().saveState === "saved" ? Promise.resolve(true) : saveProject()).finally(() => native?.flushed());
+      return void saveBeforeClose().finally(() => native?.flushed());
     case "export":
       return setUI({ dialog: "export" });
     case "undo":
@@ -226,7 +226,11 @@ export function App() {
       native.onOpenFiles((files) => importFiles(files.map(toFile))),
       native.onOpenProject((name) => {
         // Save what is open first, then switch.
-        saveProject().finally(() => openProject(name).then((ok) => (ok ? toast(`Opened ${name}`) : toast(`Cannot open ${name}`, "error"))));
+        leaveProject().then(async (free) => {
+          if (!free) return;
+          if (await openProject(name)) toast(`Opened ${name}`);
+          else toast(`Cannot open ${name}`, "error");
+        });
       }),
     ];
     return () => offs.forEach((off) => off());
@@ -283,6 +287,12 @@ export function App() {
       if (s === "dirty" || s === "offline") saveProject();
     }, 5000);
     return () => clearInterval(t);
+  }, []);
+
+  useEffect(() => {
+    const onFocus = () => void refreshIfStale();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
   }, []);
 
   // Keyboard shortcuts.
@@ -436,7 +446,7 @@ export function App() {
         <span className="spacer" />
         <button disabled={!editor.canUndo} onClick={() => editor.undo()} title="Undo (Cmd+Z)">↶</button>
         <button disabled={!editor.canRedo} onClick={() => editor.redo()} title="Redo (Cmd+Shift+Z)">↷</button>
-        <span className={`save save-${saveState}`}>{saveState === "saved" ? "Saved" : saveState === "saving" ? "Saving…" : saveState === "offline" ? "Not saved (server offline)" : "Unsaved"}</span>
+        <span className={`save save-${saveState}`}>{saveState === "saved" ? "Saved" : saveState === "saving" ? "Saving…" : saveState === "offline" ? "Not saved (server offline)" : saveState === "conflict" ? "Not saved (changed elsewhere)" : "Unsaved"}</span>
         <button className="primary" onClick={() => setUI({ dialog: "export" })}>Export</button>
       </header>
       <main className="main">

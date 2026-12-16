@@ -4,7 +4,7 @@
  * Starts its own Vite dev server on a free port.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createServer } from "vite";
 import { launchBrowser, ROOT } from "./lib/node-export";
@@ -23,7 +23,8 @@ const browser = await launchBrowser();
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 const errors: string[] = [];
 page.on("pageerror", (e) => errors.push(String(e)));
-page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+// Chrome logs a refused save (409) as an error; the two-window checks cause those on purpose.
+page.on("console", (m) => m.type() === "error" && !m.text().includes("409 (Conflict)") && errors.push(m.text()));
 let failed = 0;
 const check = (ok: boolean, msg: string) => {
   console.log(`${ok ? "PASS" : "FAIL"} ${msg}`);
@@ -460,7 +461,75 @@ const del = async (q: string) => (await fetch(`${url}api/project${q}`, { method:
 check((await Promise.all(["", "?name=", "?name=..", "?name=.e2e-taken", "?name=e2e-taken%2F..", "?name=nope-nope"].map(del))).every((s) => s === 404) && existsSync(join(ROOT, "projects/e2e-taken")), "odd or missing names are refused");
 await page.waitForTimeout(5500); // longer than the autosave
 check(!existsSync(join(ROOT, "projects/e2e-renamed")), "autosave does not bring it back");
-for (const n of ["e2e-renamed", "e2e-taken"]) rmSync(join(ROOT, "projects", n), { recursive: true, force: true });
+
+// a folder named in Finder, with an accent, opened in two windows at once
+const cafe = join(ROOT, "projects", "e2e Café");
+const cafeFile = join(cafe, "project.json");
+const copies = () => readdirSync(join(ROOT, "projects")).filter((n) => n.startsWith("e2e Caf") && n.normalize("NFC") !== "e2e Café");
+for (const n of [...copies(), "e2e Café"]) rmSync(join(ROOT, "projects", n), { recursive: true, force: true });
+mkdirSync(join(cafe, "assets"), { recursive: true });
+writeFileSync(join(cafe, "assets/keep.txt"), "media");
+writeFileSync(cafeFile, serializeProject(lowerThirdProject()));
+const inFile = (f: string) => JSON.parse(readFileSync(f, "utf8")).compositions[0].layers.length as number;
+const base = inFile(cafeFile);
+const tab = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+tab.on("pageerror", (e) => errors.push(String(e)));
+for (const p of [page, tab]) {
+  await p.goto(url);
+  await p.locator(".card", { hasText: "e2e Café" }).click();
+  await p.waitForSelector(".tl-row.layer");
+}
+check(true, "a project with an accent in its folder name opens");
+const addNull = (p: typeof page) => p.locator(".topbar select").nth(1).selectOption("null");
+const save = async (p: typeof page) => {
+  await p.keyboard.press("Control+s");
+  await p.waitForTimeout(500);
+};
+await addNull(page);
+await save(page);
+await addNull(page);
+await save(page);
+check(inFile(cafeFile) === base + 2 && copies().length === 0, "and saves to its own folder, again and again");
+const dialog = tab.locator("[data-testid=conflict-dialog]");
+await tab.evaluate(() => void window.dispatchEvent(new Event("focus")));
+await tab.waitForTimeout(500);
+check((await tab.locator(".tl-row.layer").count()) === base + 2, "a window with nothing unsaved shows the newer copy when you return to it");
+await addNull(page);
+await save(page);
+await addNull(tab);
+await addNull(tab);
+await save(tab);
+check((await dialog.count()) === 1 && inFile(cafeFile) === base + 3, "a window with older work cannot overwrite the project; it asks");
+await tab.screenshot({ path: join(out, "05-conflict.png") });
+await tab.waitForTimeout(5500);
+check(inFile(cafeFile) === base + 3, "autosave waits for the answer too");
+await dialog.locator("button", { hasText: "Keep both" }).click();
+await dialog.waitFor({ state: "detached" });
+const copy = copies();
+check(copy.length === 1 && inFile(cafeFile) === base + 3 && inFile(join(ROOT, "projects", copy[0], "project.json")) === base + 4 && existsSync(join(ROOT, "projects", copy[0], "assets/keep.txt")), `Keep both saves the second version, media included, as "${copy}"`);
+// the other two answers
+await tab.goto(url);
+await tab.locator(".card", { hasText: "e2e Café" }).click();
+await tab.waitForSelector(".tl-row.layer");
+await addNull(page);
+await save(page);
+await addNull(tab);
+await save(tab);
+await dialog.locator("button", { hasText: "Use the other version" }).click();
+await dialog.waitFor({ state: "detached" });
+check((await tab.locator(".tl-row.layer").count()) === base + 4 && inFile(cafeFile) === base + 4, "Use the other version loads it");
+const versionsBefore = readdirSync(join(cafe, "versions")).length;
+await addNull(tab);
+await save(tab);
+await addNull(page);
+await addNull(page);
+await save(page);
+await page.locator("[data-testid=conflict-dialog] button", { hasText: "Replace" }).click();
+await page.locator("[data-testid=conflict-dialog]").waitFor({ state: "detached" });
+const kept = readdirSync(join(cafe, "versions")).map((v) => inFile(join(cafe, "versions", v)));
+check(inFile(cafeFile) === base + 6 && kept.length > versionsBefore && kept.includes(base + 5), "Replace it with mine does, and keeps the other version in the history");
+await tab.close();
+for (const n of [...copies(), "e2e Café", "e2e-renamed", "e2e-taken"]) rmSync(join(ROOT, "projects", n), { recursive: true, force: true });
 rmSync(trash, { recursive: true, force: true });
 
 await page.screenshot({ path: join(out, "03-edited.png") });

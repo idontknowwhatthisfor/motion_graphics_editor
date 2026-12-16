@@ -5,7 +5,7 @@
  */
 import type { Command } from "../core/commands";
 import { NO_PROJECT_OPEN, projectSwitched, serializeProject, SWITCH_BLOCKED } from "../core/project-io";
-import { listProjects, openProject, saveProject, startExport, type ExportRequest } from "./api";
+import { leaveProject, listProjects, openProject, saveProject, startExport, type ExportRequest } from "./api";
 import { editor, getUI, setUI } from "./state";
 
 type Handler = (params: any) => unknown | Promise<unknown>;
@@ -89,7 +89,7 @@ const handlers: Record<string, Handler> = {
     if (!(await listProjects()).some((x) => x.name === name)) throw new Error(`No project named "${name}"`);
     if (getUI().screen === "editor" && editor.pendingChangeSets.length) throw new Error(SWITCH_BLOCKED);
     if (pendingExport) throw new Error("An export request is waiting for the user's approval; try again after it");
-    await saveProject();
+    if (!(await leaveProject())) throw new Error("The open project was also changed in another window; the user must choose which version to keep first");
     if (!(await openProject(name))) throw new Error(`Could not open "${name}"`);
     return true;
   },

@@ -6,7 +6,8 @@
  * the project (an undo here, or a fix from Claude).
  */
 import { Component, useEffect, type ErrorInfo, type ReactNode } from "react";
-import { goHome, saveProject } from "./api";
+import { goHome, saveBeforeClose, saveProject } from "./api";
+import { ConflictDialog } from "./ConflictDialog";
 import { native } from "./native";
 import { editor, getUI, useEditorRevision, useUI } from "./state";
 
@@ -46,7 +47,7 @@ function CrashScreen({ error, retry }: { error: Error; retry: () => void }) {
       if (getUI().saveState !== "saving") save();
     }, 5000);
     const off = native?.onMenu((id) => {
-      if (id === "flush-save") save().finally(() => native?.flushed());
+      if (id === "flush-save") saveBeforeClose().finally(() => native?.flushed());
     });
     return () => {
       clearInterval(t);
@@ -61,9 +62,10 @@ function CrashScreen({ error, retry }: { error: Error; retry: () => void }) {
   };
   return (
     <div className="crash" data-testid="crash" role="alert">
+      {inEditor && saveState === "conflict" && <ConflictDialog />}
       <h1>The editor could not draw this project</h1>
       <p>
-        Your project is still open{inEditor && (saveState === "saved" ? " and saved" : saveState === "offline" ? ", but saving it failed. Do not close this window" : ", saving it now")}.
+        Your project is still open{inEditor && (saveState === "saved" ? " and saved" : saveState === "offline" ? ", but saving it failed. Do not close this window" : saveState === "conflict" ? ", but another window changed it" : ", saving it now")}.
         Something in it cannot be drawn.{pending || editor.canUndo ? " Undoing the last edits usually brings the editor back." : " An older copy may be in the versions folder of this project."}
       </p>
       <pre>{error.message}</pre>

@@ -47,7 +47,9 @@ export interface UIState {
   projectName: string;
   /** The name this session last opened or saved on disk; only that folder is moved by a rename. */
   diskName: string | null;
-  saveState: "saved" | "saving" | "dirty" | "offline";
+  saveState: "saved" | "saving" | "dirty" | "offline" | "conflict";
+  /** Why saving stopped: another window changed the project, or its folder is gone. */
+  conflict: "changed" | "gone";
   showReference: boolean;
   timelineZoom: number; // px per second
   /** Claude connection (CL-07). */
@@ -71,6 +73,7 @@ let ui: UIState = {
   projectName: "untitled",
   diskName: null,
   saveState: "saved",
+  conflict: "changed",
   showReference: true,
   timelineZoom: 120,
   claude: { agents: 0, bridge: "connecting", action: null, stopped: false },
