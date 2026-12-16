@@ -26,6 +26,8 @@ export interface KeySel {
   layerId: string;
   path: string;
   kfId: string;
+  /** Picked in the curve panel: only this curve (e.g. position X) moves up and down. */
+  curve?: string;
 }
 export interface UIState {
   time: number;
@@ -34,7 +36,8 @@ export interface UIState {
   keys: KeySel[];
   tool: Tool;
   expanded: Record<string, boolean>;
-  graph: { layerId: string; path: string } | null;
+  /** The curve panel. `shown` lists curve ids or property paths; null = everything animated. */
+  graph: { layerId: string; path: string; focus?: string; shown: string[] | null } | null;
   /** Change set being previewed as "before". */
   previewBefore: string | null;
   toast: { text: string; kind: "info" | "error" } | null;

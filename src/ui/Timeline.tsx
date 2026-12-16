@@ -5,10 +5,10 @@ import { newId } from "../core/id";
 import { getProp, listProps } from "../core/props";
 import type { AudioLayer, Composition, Layer, Prop } from "../core/types";
 import { usePeaks } from "./audio";
-import { GraphEditor } from "./GraphEditor";
+import { GraphEditor, graphFor } from "./GraphEditor";
 import { activeComp, getUI, run, setTime, setUI, snapTime, toast, useProject, useUI, type KeySel } from "./state";
 
-const NAME_W = 280;
+export const NAME_W = 280;
 const ROW_H = 24;
 
 const TRANSFORM_ROWS: [string, string][] = [
@@ -22,16 +22,18 @@ const TRANSFORM_ROWS: [string, string][] = [
 export function propLabel(path: string): string {
   const known = TRANSFORM_ROWS.find((r) => r[0] === path);
   if (known) return known[1];
-  return path
+  const name = path
     .split(".")
     .filter((s) => !/^[a-z]+_[a-z0-9]{8}$/.test(s) && !/^\d+$/.test(s))
     .slice(-2)
     .join(" ");
+  return name.charAt(0).toUpperCase() + name.slice(1);
 }
 
-/** Rows shown under an expanded layer: transform + anything animated. */
+/** Rows shown under an expanded layer: transform, crop + anything animated. */
 export function rowsFor(layer: Layer): string[] {
   const rows = TRANSFORM_ROWS.map((r) => r[0]);
+  if (layer.crop) rows.push("crop.left", "crop.right", "crop.top", "crop.bottom", "crop.softness");
   for (const { path, prop } of listProps(layer)) if (isAnimated(prop) && !rows.includes(path)) rows.push(path);
   return rows;
 }
@@ -76,7 +78,7 @@ function snapCandidates(comp: Composition, exclude?: string): number[] {
   for (const l of comp.layers) if (l.id !== exclude && !(link && l.linkId === link)) c.push(l.inPoint, l.outPoint);
   return c;
 }
-function snap(t: number, comp: Composition, zoom: number, exclude?: string, enabled = true): number {
+export function snap(t: number, comp: Composition, zoom: number, exclude?: string, enabled = true): number {
   if (enabled) {
     const thr = 6 / zoom;
     let best = t;
@@ -281,7 +283,7 @@ export function Timeline() {
           <div className="tl-name" style={{ width: NAME_W }}>
             <button className={`stopwatch ${anim ? "on" : ""}`} title="Animate (stopwatch)" onClick={() => toggleStopwatch(layer, path, prop)}>⏱</button>
             <button className="icon" title="Add/remove keyframe at playhead" onClick={() => toggleKeyHere(layer, path, prop)}>◆</button>
-            <span className="pname" title={path} onClick={() => setUI({ graph: isGraph ? null : { layerId: layer.id, path }, selection: [layer.id] })}>
+            <span className="pname" title={path} onClick={() => setUI({ graph: isGraph ? null : { layerId: layer.id, path, shown: [path] }, selection: [layer.id] })}>
               {propLabel(path)}
             </span>
             <span className="pval">{fmtVal(v)}</span>
@@ -312,6 +314,7 @@ export function Timeline() {
         <button onClick={() => setTime(time + 1 / comp.fps)} title="Next frame (→)">|▶︎</button>
         <button onClick={() => run({ type: "marker.add", t: time, label: "" })} title="Add marker (M)">+ Marker</button>
         <button disabled={!selection.length} onClick={() => selection.forEach((id) => run({ type: "layer.split", layerId: id, t: time }))} title="Split selected layers at playhead (Cmd+Shift+D)">Split</button>
+        <button className={graph ? "active" : ""} disabled={!graph && !selection.length} title="Keyframe curves of the selected layer (Shift+C)" data-testid="curves" onClick={toggleGraph}>Curves</button>
         <span className="spacer" />
         <label>Zoom <input type="range" min={20} max={1200} value={zoom} onChange={(e) => setUI({ timelineZoom: Number(e.target.value) })} /></label>
       </div>
@@ -348,9 +351,17 @@ export function Timeline() {
         {rows}
         <div className="playhead" ref={playheadRef} style={{ left: NAME_W + time * zoom + frameW * 0 }} />
       </div>
-      {graph && <GraphEditor />}
+      {graph && <GraphEditor body={bodyRef} />}
     </div>
   );
+}
+
+/** Open the curve panel on the selected layer, or close it. */
+export function toggleGraph() {
+  const s = getUI();
+  const layer = activeComp().layers.find((l) => l.id === s.selection[0]);
+  if (s.graph) setUI({ graph: null });
+  else if (layer) setUI({ graph: graphFor(layer) });
 }
 
 export function fmtVal(v: unknown): string {

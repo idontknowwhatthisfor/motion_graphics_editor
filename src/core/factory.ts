@@ -12,6 +12,7 @@ import type {
   Repeater,
   DepthOfField,
   Perspective,
+  Crop,
   PrecompLayer,
   Effect,
   EffectKind,
@@ -239,6 +240,10 @@ export function makeRepeater(): Repeater {
 }
 export function makeOffsetPath(): OffsetPath {
   return { enabled: true, amount: prop(10), join: "round" };
+}
+
+export function makeCrop(): Crop {
+  return { left: prop(0), right: prop(0), top: prop(0), bottom: prop(0), softness: prop(0) };
 }
 
 /** Flat until tilted; the distance gives a natural lens for a 1080p frame. */

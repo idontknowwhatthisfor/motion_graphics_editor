@@ -260,6 +260,18 @@ export type Effect =
     };
 export type EffectKind = Effect["kind"];
 
+/**
+ * Crop: px cut off each side of the layer's own box (see core/crop.ts), like
+ * DaVinci Resolve's Cropping. Softness feathers the cut sides only.
+ */
+export interface Crop {
+  left: Prop<number>;
+  right: Prop<number>;
+  top: Prop<number>;
+  bottom: Prop<number>;
+  softness: Prop<number>;
+}
+
 interface LayerCommon {
   id: string;
   name: string;
@@ -275,6 +287,7 @@ interface LayerCommon {
   matte: TrackMatte | null;
   /** Effects stack (ED-11). Optional for files written before Milestone 2. */
   effects?: Effect[];
+  crop?: Crop | null;
   /** UI colour label. */
   label?: string;
   /**

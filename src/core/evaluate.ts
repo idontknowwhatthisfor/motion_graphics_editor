@@ -5,6 +5,7 @@
  * keeps the editor preview and the exported video identical.
  */
 import { lerpColor } from "./color";
+import { cropMask } from "./crop";
 import { ExpressionError, evaluateExpression, seedOf } from "./expressions";
 import { ellipseToD, layerMatrix, multiply, offsetPathD, pathToD, rectToD, repeatMatrix, trimDash, type Mat } from "./geometry";
 import { rawValueAt, setExpressionHook, valueAt, type ExpressionHook } from "./interpolate";
@@ -531,20 +532,21 @@ function evaluateCompositionInner(project: EvalProject, comp: Composition, t: nu
   for (let i = comp.layers.length - 1; i >= 0; i--) {
     const l = comp.layers[i];
     if (l.type === "reference" && !opts.includeReference) continue;
+    const crop = cropMask(l, t, assets, project.compositions);
     layers.push({
       id: l.id,
       name: l.name,
       matrix: worldMatrix(comp, l, t),
       opacity: Math.max(0, Math.min(1, valueAt(l.transform.opacity, t) / 100)),
       blendMode: l.blendMode,
-      masks: l.masks.map((m) => ({
+      masks: [...l.masks.map((m) => ({
         id: m.id,
         d: pathToD(valueAt(m.path, t)),
         mode: m.mode,
         inverted: m.inverted,
         opacity: valueAt(m.opacity, t) / 100,
         feather: valueAt(m.feather, t),
-      })),
+      })), ...(crop ? [{ id: "crop", mode: "intersect" as const, inverted: false, opacity: 1, ...crop }] : [])],
       matte: l.matte,
       isMatteSource: matteSources.has(l.id),
       active: l.visible && t >= l.inPoint && t < l.outPoint,

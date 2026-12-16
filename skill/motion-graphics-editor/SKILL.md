@@ -80,6 +80,13 @@ Exports need kp's approval in the editor. Use `export_start` with
 `masks.<id>.path`, `effects.<id>.<param>`, `perspective.tiltX|tiltY|distance`. `get_layer` lists every path on
 a layer.
 
+## Crop
+
+`update_layer` with `crop: {left: 200}` cuts px off a side of an image, video,
+solid, shape or nested comp (`crop.left|right|top|bottom`, `crop.softness`
+feathers the cut sides). Animate e.g. `crop.right` from the layer's width to 0
+for a wipe. Text has no crop: precompose it or use a mask.
+
 ## 3D tilt
 
 Nested comps can tilt in real perspective: `update_layer` with

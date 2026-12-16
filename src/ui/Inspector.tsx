@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { parseColor, formatColor } from "../core/color";
 import { isAnimated, valueAt } from "../core/interpolate";
+import { canCrop } from "../core/crop";
 import { prop as mkProp } from "../core/factory";
 import { getProp } from "../core/props";
 import { checkExpression } from "../core/evaluate";
@@ -416,6 +417,22 @@ export function Inspector() {
         <PropRow layer={layer} path="transform.rotation" label="Rotation °" />
         <PropRow layer={layer} path="transform.opacity" label="Opacity %" min={0} max={100} />
       </Section>
+
+      {canCrop(layer) && (
+        <Section title="Crop" right={layer.crop ? <button onClick={() => upd(layer, { crop: null })}>Remove</button> : <button data-testid="add-crop" onClick={() => upd(layer, { crop: {} })}>+ Crop</button>}>
+          {layer.crop ? (
+            <>
+              <PropRow layer={layer} path="crop.left" label="Left px" min={0} />
+              <PropRow layer={layer} path="crop.right" label="Right px" min={0} />
+              <PropRow layer={layer} path="crop.top" label="Top px" min={0} />
+              <PropRow layer={layer} path="crop.bottom" label="Bottom px" min={0} />
+              <PropRow layer={layer} path="crop.softness" label="Softness" min={0} />
+            </>
+          ) : (
+            <div className="muted small">Cuts the sides off this layer; every side can be animated.</div>
+          )}
+        </Section>
+      )}
 
       {layer.type === "solid" && (
         <Section title="Solid">

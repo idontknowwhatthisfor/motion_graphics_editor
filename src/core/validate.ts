@@ -3,7 +3,7 @@
  * (a path point without handles makes it throw, which takes the editor's
  * viewer down with it), so nothing malformed may get past a command.
  */
-import { makeDepthOfField, makeEffect, makeLayer, makeOffsetPath, makePerspective, makeRepeater } from "./factory";
+import { makeCrop, makeDepthOfField, makeEffect, makeLayer, makeOffsetPath, makePerspective, makeRepeater } from "./factory";
 import type { AnimValue, Ease, EffectKind, Layer } from "./types";
 
 export class CommandError extends Error {}
@@ -141,6 +141,7 @@ export function checkLayer(l: Layer) {
     checkLike(e, d as unknown as Obj, `effects.${i}`);
     if (e.kind === "gradientOverlay") checkStops(e.stops, `effects.${i}.stops`);
   });
+  if (l.crop) checkLike(l.crop, makeCrop() as unknown as Obj, "crop");
   if (l.type === "shape") {
     list(l.geometry, "geometry").forEach((g, i) => {
       const at = `geometry.${i}`;

@@ -9,7 +9,7 @@ import { startBridge } from "./bridge-client";
 import { Inspector } from "./Inspector";
 import { ClaudePanel, Dialogs } from "./Panels";
 import { activeComp, editor, getUI, run, setTime, setUI, toast, useEditorRevision, useProject, useUI, type Tool } from "./state";
-import { Timeline } from "./Timeline";
+import { Timeline, toggleGraph } from "./Timeline";
 import { Viewer } from "./Viewer";
 import { native, toFile } from "./native";
 import { playAudio } from "./audio";
@@ -351,6 +351,9 @@ export function App() {
         case "m":
         case "M":
           run({ type: "marker.add", t: ui.time, label: "" });
+          break;
+        case "C":
+          if (e.shiftKey) toggleGraph();
           break;
         case "Escape":
           setUI({ selection: [], keys: [] });

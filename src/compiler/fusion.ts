@@ -231,6 +231,7 @@ function safeIdent(s: string): string {
 export function flattenReasons(layer: Layer, project: Project): string[] {
   const r: string[] = [];
   if (layer.masks.length) r.push("masks");
+  if (layer.crop && [layer.crop.left, layer.crop.right, layer.crop.top, layer.crop.bottom].some((p) => animated(p) || p.value > 0)) r.push("crop");
   if (layer.matte) r.push("track matte");
   if (layer.effects?.some((e) => e.enabled)) r.push("effects");
   switch (layer.type) {

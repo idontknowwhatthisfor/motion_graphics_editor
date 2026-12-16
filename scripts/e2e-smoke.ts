@@ -167,6 +167,107 @@ await page.keyboard.press("Control+z");
 await page.keyboard.press("Control+z");
 await page.locator(".tl-row.layer.sel .twisty").click();
 
+// curve panel: a throwaway layer with animated position, scale and crop
+await page.keyboard.press("Home");
+await page.keyboard.press("e");
+await page.mouse.move(vb.x + vb.width * 0.2, vb.y + vb.height * 0.2);
+await page.mouse.down();
+await page.mouse.move(vb.x + vb.width * 0.4, vb.y + vb.height * 0.5, { steps: 4 });
+await page.mouse.up();
+await page.locator("[data-testid=add-crop]").click();
+const row = (label: string) => page.locator(".inspector .prow", { hasText: label }).first();
+const setNum = async (label: string, i: number, v: number) => {
+  await row(label).locator("input.num").nth(i).fill(String(v));
+  await row(label).locator("input.num").nth(i).press("Enter");
+};
+for (const l of ["Position", "Scale", "Left px"]) await row(l).locator(".stopwatch").click();
+for (let i = 0; i < 6; i++) await page.keyboard.press("Shift+ArrowRight"); // 2 s at 30 fps
+await setNum("Position", 0, 1400);
+await setNum("Scale", 0, 160);
+await setNum("Scale", 1, 160);
+await setNum("Left px", 0, 200);
+check((await page.locator(".stage mask path").count()) > 0, "an animated crop masks the layer");
+await page.locator(".viewer-info").click();
+await page.keyboard.press("Escape");
+await page.locator(".tl-row.layer .lname", { hasText: "Ellipse" }).click();
+if (await page.locator("[data-testid=graph-editor]").count()) await page.keyboard.press("Shift+C");
+check((await page.locator("[data-testid=graph-editor]").count()) === 0, "Shift+C closes the curve panel");
+await page.keyboard.press("Shift+C");
+const shownCurves = () => page.locator("[data-curve-path]").evaluateAll((els) => els.map((e) => e.getAttribute("data-curve-path")!).sort());
+check(JSON.stringify(await shownCurves()) === JSON.stringify(["crop.left|number", "transform.position|x", "transform.position|y", "transform.scale|xy"]), `Curves shows everything that is animated (${await shownCurves()})`);
+const dot = async (key: string) => {
+  const b = (await page.locator(`[data-key="${key}"]`).boundingBox())!;
+  return [b.x + b.width / 2, b.y + b.height / 2] as [number, number];
+};
+const dotYs = await Promise.all(["transform.position|x#1", "transform.scale|xy#1", "crop.left|number#1"].map(async (k) => Math.round((await dot(k))[1])));
+check(new Set(dotYs).size === 3, `similar curves do not hide each other (${dotYs})`);
+const playheadX = (await page.locator(".tl-body .playhead").boundingBox())!.x;
+check(Math.abs((await dot("transform.position|x#1"))[0] - playheadX) < 2, "curves line up with the timeline's playhead");
+await page.screenshot({ path: join(out, "02g-curves.png") });
+
+// one curve: drag a keyframe in value, then in time
+await page.locator('[data-curve="transform.position|x"] .g-name').click();
+check((await shownCurves()).join() === "transform.position|x", "clicking a name shows only that curve");
+const pos0 = await nums("Position");
+await dragBy(await dot("transform.position|x#1"), 0, 40);
+const pos1 = await nums("Position");
+check(pos1[0] < pos0[0] - 50 && pos1[1] === pos0[1], `dragging a point down lowers X only (${pos0} -> ${pos1})`);
+await page.keyboard.press("Control+z");
+check(same(await nums("Position"), pos0, 0), "one undo restores it");
+const dotBefore = await dot("transform.position|x#1");
+await dragBy(dotBefore, 60, 0, "Alt");
+check(Math.abs((await dot("transform.position|x#1"))[0] - dotBefore[0] - 60) < 5 && (await page.locator('[data-key^="transform.position|x#"]').count()) === 2, "dragging a point sideways moves it in time");
+await page.keyboard.press("Control+z");
+
+// easing: the button, then a handle
+const curveD = () => page.locator('[data-curve-path="transform.position|x"]').getAttribute("d");
+await page.locator('[data-key="transform.position|x#0"]').click();
+const straight = await curveD();
+await page.locator("[data-ease-button=out]").click();
+const eased = await curveD();
+check(straight !== eased, "Ease out bends the curve");
+const handle = (await page.locator("[data-ease='1']").first().boundingBox())!;
+await dragBy([handle.x + handle.width / 2, handle.y + handle.height / 2], 40, -30);
+check((await curveD()) !== eased, "dragging a handle reshapes the curve");
+
+// double-click on the curve adds a keyframe without changing it; Delete removes it
+const bent = await curveD();
+const plot = (await page.locator(".g-plot").boundingBox())!;
+const [ax, , bx] = [(await dot("transform.position|x#0"))[0], 0, (await dot("transform.position|x#1"))[0]];
+const midX = (ax + bx) / 2;
+const midY = await page.locator('[data-curve-path="transform.position|x"]').evaluate((p, x) => {
+  const path = p as unknown as SVGPathElement;
+  let [lo, hi] = [0, path.getTotalLength()];
+  for (let i = 0; i < 40; i++) path.getPointAtLength((lo + hi) / 2).x < x ? (lo = (lo + hi) / 2) : (hi = (lo + hi) / 2);
+  return path.getPointAtLength(lo).y;
+}, midX - plot.x);
+await page.mouse.dblclick(midX, plot.y + midY);
+check((await page.locator('[data-key^="transform.position|x#"]').count()) === 3, "double-clicking the curve adds a keyframe");
+const ys = (d: string | null) => [...(d ?? "").matchAll(/[ML]([\d.-]+) ([\d.-]+)/g)].map((m) => [Number(m[1]), Number(m[2])]);
+const yAt = (d: string | null, x: number) => ys(d).reduce((a, b) => (Math.abs(b[0] - x) < Math.abs(a[0] - x) ? b : a))[1];
+const after = await curveD();
+check([0.2, 0.4, 0.6, 0.8].every((f) => { const x = ax - plot.x + (bx - ax) * f; return Math.abs(yAt(bent, x) - yAt(after, x)) < 6; }), "and keeps the shape of the curve");
+await page.screenshot({ path: join(out, "02h-curve-edit.png") });
+await page.keyboard.press("Delete");
+check((await page.locator('[data-key^="transform.position|x#"]').count()) === 2, "Delete removes the selected keyframe, not the layer");
+
+// box-select across curves, and scale as one curve
+for (const c of ["transform.scale|xy", "crop.left|number"]) await page.locator(`[data-curve="${c}"] .g-dot`).click();
+const [lx] = await dot("transform.scale|xy#1");
+await dragBy([lx - 15, plot.y + 22], 30, plot.height - 26);
+check((await page.locator(".g-kf.sel").count()) === 3, "dragging a box selects keyframes on several curves");
+await page.locator('[data-curve="transform.scale|xy"] .g-name').click();
+await dragBy(await dot("transform.scale|xy#1"), 0, 30);
+const sc = await nums("Scale");
+check(sc[0] < 155 && sc[0] === sc[1], `an even scale is dragged as one curve (${sc})`);
+await page.locator(".tl-row.layer .lname", { hasText: "Ellipse" }).click();
+await page.keyboard.press("Escape");
+await page.locator(".tl-row.layer .lname", { hasText: "Ellipse" }).click();
+await page.keyboard.press("Delete");
+check((await page.locator(".tl-row.layer .lname", { hasText: "Ellipse" }).count()) === 0, "the test layer is gone");
+await page.locator(".tl-row.layer .lname", { hasText: "Rectangle" }).click();
+await page.keyboard.press("Home");
+
 // keyframe via stopwatch + timeline scrub
 await page.keyboard.press("Home");
 await page.locator(".inspector .prow", { hasText: "Rotation" }).locator(".stopwatch").click();

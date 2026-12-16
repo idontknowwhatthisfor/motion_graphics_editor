@@ -76,8 +76,13 @@ DaVinci Resolve over a coloured clip and check the edges.
 - Template (toolbar) names the fields to change when reusing a comp (text,
   colours, numbers, positions), fills them in one place, saves the project to
   `library/templates/`, and starts new projects from saved templates.
-- Click a property's stopwatch to animate it; click a property name in the
-  timeline to open its curve in the graph editor.
+- Click a property's stopwatch to animate it. Curves (Shift+C) shows the
+  selected layer's keyframes as curves, like Resolve: switch properties on and
+  off on the left, drag points in time and value (Shift keeps one direction),
+  drag the round handles or use the ease buttons to shape the motion, and
+  double-click to add a keyframe. Delete removes the selected ones.
+- Inspector › Crop cuts the sides off an image, video, solid, shape or nested
+  comp; every side can be animated. Precompose text to crop it.
 - Drag SVG/PNG/JPG, video (MP4/MOV) or audio (WAV/MP3) onto the window to
   import. A video layer starts as a reference (not exported); switch its
   Role to Export in the Inspector to render it into the file. Audio layers

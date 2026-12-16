@@ -242,6 +242,17 @@ scaling snap to the frame and other layers' boxes, Alt skips. Math is pure in
 src/ui/handles.ts; drags go through Viewer.tsx `startHandle`/`onMove` with one
 coalesceKey per drag. Handles refuse a property driven by an expression.
 
+Curve panel and crop (Dec 2026, kp asked for Resolve's keyframe graph;
+tests/curves.test.ts): src/ui/GraphEditor.tsx draws every animated property of
+the selected layer as value curves (src/ui/curves.ts holds the pure logic). It
+shares the timeline's zoom and scroll so playheads align. X and Y of a Prop
+share keyframes and easing in the format, so their handles move together; an
+even scale is one "xy" curve. Adding a keyframe on a curve splits the bezier
+(`splitEase`). `layer.crop {left,right,top,bottom,softness}` (px, layer.update
+patch; null removes) is resolved as an extra "intersect" mask in evaluate.ts
+(src/core/crop.ts), so renderer and exporters needed no change; text has no
+box to crop, and Fusion export flattens cropped layers.
+
 Milestone 2 (P1) is complete. Then, in PRD order:
 1. Resolve-ready export polish and Gate 1 (kp finishes a 15 s overlay by hand).
 2. Mask path and gradient handles in the viewer; local font list.
