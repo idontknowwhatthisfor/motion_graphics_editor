@@ -76,6 +76,10 @@ textarea { width: 100%; resize: vertical; }
 .ov-kf { fill: #a78bfa; stroke: #fff; vector-effect: non-scaling-stroke; }
 .ov-tan { stroke: #a78bfa; vector-effect: non-scaling-stroke; }
 .ov-handle { fill: #fff; stroke: #a78bfa; vector-effect: non-scaling-stroke; }
+.overlay .ov-grip { pointer-events: all; fill: #fff; stroke: var(--accent2); stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
+.overlay .ov-rotate { cursor: grab; }
+.overlay .ov-anchor-grip { fill: rgba(59,130,246,.25); cursor: move; }
+.ov-snap { stroke: #f472b6; stroke-width: 1px; vector-effect: non-scaling-stroke; }
 .ov-rubber { fill: rgba(59,130,246,.12); stroke: var(--accent2); vector-effect: non-scaling-stroke; }
 .ov-pen { fill: none; stroke: var(--accent); stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
 .ov-safe { fill: none; stroke: rgba(255,255,255,.12); stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; }

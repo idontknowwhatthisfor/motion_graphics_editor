@@ -21,7 +21,7 @@ export function findLayer(id: string, p: Project = editor.project): Layer | unde
 }
 
 // ---------- UI state (not part of the project, not undoable) ----------
-export type Tool = "select" | "pen" | "rect" | "ellipse" | "text";
+export type Tool = "select" | "anchor" | "pen" | "rect" | "ellipse" | "text";
 export interface KeySel {
   layerId: string;
   path: string;

@@ -15,7 +15,8 @@ import { native, toFile } from "./native";
 import { playAudio } from "./audio";
 
 const TOOLS: [Tool, string, string][] = [
-  ["select", "V", "Select / move"],
+  ["select", "V", "Select: move, scale, rotate"],
+  ["anchor", "Y", "Anchor point"],
   ["pen", "P", "Pen"],
   ["rect", "R", "Rectangle"],
   ["ellipse", "E", "Ellipse"],
@@ -399,7 +400,7 @@ export function App() {
         <span className="sep" />
         {TOOLS.map(([t, k, label]) => (
           <button key={t} className={tool === t ? "active" : ""} title={`${label} (${k})`} onClick={() => setUI({ tool: t })}>
-            {{ select: "↖", pen: "✒", rect: "▭", ellipse: "◯", text: "T" }[t]}
+            {{ select: "↖", anchor: "⌖", pen: "✒", rect: "▭", ellipse: "◯", text: "T" }[t]}
           </button>
         ))}
         <span className="sep" />

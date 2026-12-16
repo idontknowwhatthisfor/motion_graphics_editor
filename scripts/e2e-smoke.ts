@@ -85,6 +85,88 @@ await page.keyboard.press("Control+z");
 const posUndo = await page.locator(".prow", { hasText: "Position" }).first().locator("input").first().inputValue();
 check(posAfter !== posUndo, `drag moves "${sel}" and one undo restores it (${posAfter} -> ${posUndo})`);
 
+// viewer handles: scale, rotate, snapping and the anchor tool; one undo each
+const nums = async (label: string) => {
+  const inputs = page.locator(".inspector .prow", { hasText: label }).first().locator("input.num");
+  return (await inputs.evaluateAll((els) => els.map((e) => Number((e as HTMLInputElement).value)))) as number[];
+};
+const grab = async (handle: string) => {
+  const b = (await page.locator(`[data-handle=${handle}]`).boundingBox())!;
+  return [b.x + b.width / 2, b.y + b.height / 2] as [number, number];
+};
+const dragBy = async (from: [number, number], dx: number, dy: number, hold?: "Shift" | "Alt", shot?: string) => {
+  if (hold) await page.keyboard.down(hold);
+  await page.mouse.move(...from);
+  await page.mouse.down();
+  await page.mouse.move(from[0] + dx, from[1] + dy, { steps: 8 });
+  if (shot) await page.screenshot({ path: join(out, shot) });
+  await page.mouse.up();
+  if (hold) await page.keyboard.up(hold);
+};
+const same = (a: number[], b: number[], tol = 0.2) => a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= tol);
+const scale0 = await nums("Scale");
+await dragBy(await grab("se"), 40, 25, "Alt");
+const scale1 = await nums("Scale");
+check(scale1[0] > 110 && scale1[1] > 110, `dragging a corner handle scales the layer (${scale0} -> ${scale1})`);
+await page.keyboard.press("Control+z");
+check(same(await nums("Scale"), scale0), "one undo restores the scale");
+await dragBy(await grab("e"), 40, 30, "Alt");
+const scaleE = await nums("Scale");
+check(scaleE[0] > 110 && scaleE[1] === scale0[1], `a side handle scales one direction (${scaleE})`);
+await page.keyboard.press("Control+z");
+await dragBy(await grab("se"), 50, 10, "Shift");
+const scaleS = await nums("Scale");
+check(scaleS[0] > 101 && scaleS[0] === scaleS[1], `Shift keeps the proportions (${scaleS})`);
+await page.keyboard.press("Control+z");
+
+await dragBy(await grab("rotate"), 90, 60, "Shift", "02d-rotate-handle.png");
+const rot = (await nums("Rotation"))[0];
+check(rot > 0 && rot % 15 === 0, `the round handle rotates, in 15° steps with Shift (${rot}°)`);
+const boxOf = () => page.locator(".tl-row.layer.sel").count().then(() => page.locator(".overlay polygon.ov-box").getAttribute("points"));
+const corners = async () => (await boxOf())!.split(/[ ,]/).map(Number);
+
+// anchor tool on the rotated layer: the anchor moves, the layer does not
+const outline = await corners();
+const anchor0 = await nums("Anchor");
+await page.keyboard.press("y");
+await dragBy(await grab("anchor"), 35, 20, "Alt", "02e-anchor-tool.png");
+const anchor1 = await nums("Anchor");
+check(!same(anchor0, anchor1) && same(await corners(), outline), `the anchor tool moves the anchor, not the layer (${anchor0} -> ${anchor1})`);
+await page.keyboard.press("Control+z");
+check(same(await nums("Anchor"), anchor0) && same(await corners(), outline), "one undo restores the anchor point");
+await page.keyboard.press("v");
+await page.keyboard.press("Control+z");
+check((await nums("Rotation"))[0] === 0, "one undo restores the rotation");
+
+// moving close to the frame centre snaps to it; Alt does not; a shaky click does nothing
+const posStart = await nums("Position");
+const perPx = 1920 / vb.width;
+const toCentre: [number, number] = [(960 - posStart[0]) / perPx + 3, (540 - posStart[1]) / perPx + 3];
+const body: [number, number] = [vb.x + posStart[0] / perPx + 6, vb.y + posStart[1] / perPx + 6];
+await dragBy(body, ...toCentre, "Alt");
+const free = await nums("Position");
+await page.keyboard.press("Control+z");
+await dragBy(body, ...toCentre, undefined, "02f-snapping.png");
+const snapped = await nums("Position");
+check(same(snapped, [960, 540], 0.11) && !same(free, [960, 540], 1), `moving near the centre snaps to it, Alt skips that (${snapped} / ${free})`);
+check((await page.locator(".ov-snap").count()) === 0, "snap lines disappear after the drag");
+await page.keyboard.press("Control+z");
+await dragBy(body, 1, 1);
+check(same(await nums("Position"), posStart, 0), "a click with a tiny wobble does not move the layer");
+
+// an animated scale gets a keyframe at the playhead
+const scaleRow = page.locator(".inspector .prow", { hasText: "Scale" }).first();
+await page.keyboard.press("Home");
+await scaleRow.locator(".stopwatch").click();
+await page.keyboard.press("Shift+ArrowRight");
+await page.locator(".tl-row.layer.sel .twisty").click(); // show its keyframes
+const keysBefore = await page.locator(".tl-row.prop .kf").count();
+await dragBy(await grab("se"), 30, 20, "Alt");
+check((await page.locator(".tl-row.prop .kf").count()) === keysBefore + 1, "scaling an animated layer adds a keyframe at the playhead");
+await page.keyboard.press("Control+z");
+await page.keyboard.press("Control+z");
+await page.locator(".tl-row.layer.sel .twisty").click();
+
 // keyframe via stopwatch + timeline scrub
 await page.keyboard.press("Home");
 await page.locator(".inspector .prow", { hasText: "Rotation" }).locator(".stopwatch").click();

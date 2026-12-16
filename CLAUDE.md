@@ -234,6 +234,14 @@ only. Chrome re-runs a filter input for every use, so the 8-tap aperture disc
 is the cost (Part 1 of bem-recovered, 36 frames at 1080p: 18 s -> 27 s; 16 taps
 was 45 s); plain Gaussian levels are nearly free.
 
+Viewer handles (Dec 2026, kp asked; tests/handles.test.ts): with one layer
+selected the select tool draws scale handles and a rotate knob around the
+anchor (Shift: proportions / 15° steps), the anchor tool (Y) moves the anchor
+and shifts position (every keyframe) so the layer stays put. Moving and
+scaling snap to the frame and other layers' boxes, Alt skips. Math is pure in
+src/ui/handles.ts; drags go through Viewer.tsx `startHandle`/`onMove` with one
+coalesceKey per drag. Handles refuse a property driven by an expression.
+
 Milestone 2 (P1) is complete. Then, in PRD order:
 1. Resolve-ready export polish and Gate 1 (kp finishes a 15 s overlay by hand).
 2. Mask path and gradient handles in the viewer; local font list.
