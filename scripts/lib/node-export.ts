@@ -34,12 +34,18 @@ export function runtimeJs(): string {
  */
 export function extractStills(src: string, assetId: string, fps: number): { pattern: string; fps: number; count: number } {
   const st = statSync(src);
-  const dir = join(ROOT, ".cache", "stills", `${assetId}_${fps}_${Math.round(st.mtimeMs)}_${st.size}`);
+  const dir = join(ROOT, ".cache", "stills", `${assetId}_${fps}_${Math.round(st.mtimeMs)}_${st.size}_srgb`);
   const done = join(dir, "done.json");
   if (!existsSync(done)) {
     rmSync(dir, { recursive: true, force: true });
     mkdirSync(dir, { recursive: true });
-    const r = spawnSync("ffmpeg", ["-v", "error", "-y", "-i", src, "-vf", `fps=${fps}`, "-pix_fmt", "rgba", join(dir, "%05d.png")], { encoding: "utf8" });
+    // Rec.709 clips are marked with the camera's curve. FFmpeg passes that mark on to the stills, and
+    // Chrome would undo the curve and draw them up to 12 levels darker than the clip. Marked as sRGB
+    // the numbers stay what they are. HDR clips keep their mark: those do need converting.
+    const curve = spawnSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=color_transfer", "-of", "csv=p=0", src], { encoding: "utf8" }).stdout ?? "";
+    const sdr = /^(bt709|smpte170m|bt2020-1[02])\b/.test(curve.trim());
+    const vf = `fps=${fps}${sdr ? ",setparams=color_trc=iec61966-2-1" : ""}`;
+    const r = spawnSync("ffmpeg", ["-v", "error", "-y", "-i", src, "-vf", vf, "-pix_fmt", "rgba", join(dir, "%05d.png")], { encoding: "utf8" });
     if (r.status !== 0) throw new Error(`Could not read video ${src}: ${r.stderr || r.error?.message}`);
     writeFileSync(done, JSON.stringify({ count: readdirSync(dir).filter((f) => f.endsWith(".png")).length }));
   }
@@ -171,19 +177,28 @@ export interface ExportOptions {
   signal?: AbortSignal;
 }
 
+/**
+ * Filters that turn the browser's RGB into video with Rec.709 numbers, marked
+ * as such. Left alone, FFmpeg uses the old BT.601 numbers and marks nothing;
+ * Resolve and most players then read HD video as Rec.709 and colours shift
+ * (pure green by 40 levels). setparams marks the frames, which every encoder
+ * here follows; the output options (-color_trc and so on) alone did not.
+ */
+const rec709 = (pixFmt: string) => `scale=out_color_matrix=bt709:out_range=tv,format=${pixFmt},setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv`;
+
 export function ffmpegArgs(format: ExportFormat, fps: number, out: string): string[] {
   const input = ["-y", "-hide_banner", "-loglevel", "error", "-f", "image2pipe", "-framerate", String(fps), "-c:v", "png", "-i", "-"];
   if (format === "prores4444")
     // ProRes 4444 with straight alpha; "apl0" vendor tag helps Resolve/FCP.
-    return [...input, "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-alpha_bits", "16", "-vendor", "apl0", "-r", String(fps), out];
+    return [...input, "-vf", rec709("yuva444p10le"), "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-alpha_bits", "16", "-vendor", "apl0", "-r", String(fps), out];
   if (format === "mp4")
     // Flattened on black by premultiplying, not by overlaying a black source: Chrome
     // writes opaque frames as RGB and others as RGBA, FFmpeg restarts the filters at
     // every switch, and a restarted source left black frames in the video.
-    return [...input, "-vf", "format=gbrap,premultiply=inplace=1,format=gbrp,setsar=1,format=yuv420p", "-c:v", "libx264", "-crf", "18", "-preset", "medium", "-movflags", "+faststart", "-r", String(fps), out];
+    return [...input, "-vf", `format=gbrap,premultiply=inplace=1,format=gbrp,setsar=1,${rec709("yuv420p")}`, "-c:v", "libx264", "-crf", "18", "-preset", "medium", "-movflags", "+faststart", "-r", String(fps), out];
   if (format === "webm")
     // VP9 with alpha (yuva420p); alt-ref frames must be off for alpha.
-    return [...input, "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-b:v", "0", "-crf", "28", "-auto-alt-ref", "0", "-row-mt", "1", "-deadline", "good", "-cpu-used", "4", "-r", String(fps), out];
+    return [...input, "-vf", rec709("yuva420p"), "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-b:v", "0", "-crf", "28", "-auto-alt-ref", "0", "-row-mt", "1", "-deadline", "good", "-cpu-used", "4", "-r", String(fps), out];
   if (format === "gif")
     // One pass: palettegen buffers the frames, paletteuse keeps 1-bit transparency.
     return [...input, "-filter_complex", "[0:v]split[a][b];[a]palettegen=reserve_transparent=1:stats_mode=diff[p];[b][p]paletteuse=dither=sierra2_4a:alpha_threshold=128", "-loop", "0", "-r", String(fps), out];
