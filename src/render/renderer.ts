@@ -4,8 +4,9 @@
  * code in Chromium, so preview pixels match export pixels.
  */
 import type { CharState, ResolvedLayer, ResolvedMask, ResolvedPaint, ResolvedPerspective, ResolvedScene } from "../core/evaluate";
+import { seedOf } from "../core/expressions";
 import type { Mat } from "../core/geometry";
-import { h, patchChildren, SVG_NS, type VNode } from "./vdom";
+import { h, patchChildren, SVG_NS, type Attrs, type VNode } from "./vdom";
 
 const BIG = 100000;
 const BIG_RECT = `M${-BIG} ${-BIG}H${BIG}V${BIG}H${-BIG}Z`;
@@ -30,30 +31,35 @@ interface Ctx {
   scene: ResolvedScene;
 }
 
-function paintRef(ctx: Ctx, paint: ResolvedPaint, key: string): string {
-  if (paint.kind === "solid") return paint.color;
-  const id = `g_${key}`;
-  const stops = paint.stops.map((s, i) => h("stop", String(i), { offset: num(s.offset), "stop-color": s.color }));
-  if (paint.kind === "linear") {
-    ctx.defs.push(
-      h("linearGradient", id, { id, gradientUnits: "userSpaceOnUse", x1: num(paint.start[0]), y1: num(paint.start[1]), x2: num(paint.end[0]), y2: num(paint.end[1]) }, stops),
-    );
-  } else {
-    const r = Math.hypot(paint.end[0] - paint.start[0], paint.end[1] - paint.start[1]);
-    ctx.defs.push(h("radialGradient", id, { id, gradientUnits: "userSpaceOnUse", cx: num(paint.start[0]), cy: num(paint.start[1]), r: num(r) }, stops));
-  }
+/**
+ * Add a mask, filter, gradient or clip to <defs>; returns the url(#id) to use it.
+ *
+ * The id carries a fingerprint of the content. Chrome repaints what a mask
+ * covers when that mask changes, but not when a mask INSIDE it changes, so an
+ * animated crop kept showing its first value. With the fingerprint, a change
+ * deep inside gives new ids all the way up, because whatever refers to it
+ * changes too. The key stays the same, so the elements are reused.
+ */
+function define(ctx: Ctx, tag: string, key: string, attrs: Attrs, kids: VNode[]): string {
+  const id = `${key}_${(seedOf(JSON.stringify([attrs, kids])) >>> 0).toString(36)}`;
+  ctx.defs.push(h(tag, key, { id, ...attrs }, kids));
   return `url(#${id})`;
 }
 
+function paintRef(ctx: Ctx, paint: ResolvedPaint, key: string): string {
+  if (paint.kind === "solid") return paint.color;
+  const stops = paint.stops.map((s, i) => h("stop", String(i), { offset: num(s.offset), "stop-color": s.color }));
+  if (paint.kind === "linear")
+    return define(ctx, "linearGradient", `g_${key}`, { gradientUnits: "userSpaceOnUse", x1: num(paint.start[0]), y1: num(paint.start[1]), x2: num(paint.end[0]), y2: num(paint.end[1]) }, stops);
+  const r = Math.hypot(paint.end[0] - paint.start[0], paint.end[1] - paint.start[1]);
+  return define(ctx, "radialGradient", `g_${key}`, { gradientUnits: "userSpaceOnUse", cx: num(paint.start[0]), cy: num(paint.start[1]), r: num(r) }, stops);
+}
+
 function blurFilter(ctx: Ctx, amount: number): string {
-  const id = `blur_${Math.round(amount * 10)}`;
-  if (!ctx.defs.some((d) => d.key === id))
-    ctx.defs.push(
-      h("filter", id, { id, x: "-50%", y: "-50%", width: "200%", height: "200%" }, [
-        h("feGaussianBlur", "b", { stdDeviation: num(amount / 2) }),
-      ]),
-    );
-  return `url(#${id})`;
+  const key = `blur_${Math.round(amount * 10)}`;
+  const known = ctx.defs.find((d) => d.key === key);
+  if (known) return `url(#${known.attrs.id})`;
+  return define(ctx, "filter", key, { x: "-50%", y: "-50%", width: "200%", height: "200%" }, [h("feGaussianBlur", "b", { stdDeviation: num(amount / 2) })]);
 }
 
 const GENERIC_FAMILIES = /^(serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-sans-serif|ui-serif|ui-monospace|ui-rounded)$/i;
@@ -165,21 +171,13 @@ function shapeContent(ctx: Ctx, L: ResolvedLayer): VNode[] {
     const kids = [h("path", "bg", { d: BIG_RECT, fill: "#fff" }), ...rest.map((d, i) => h("path", String(i), { d, fill: "#000" }))];
     if (c.combine === "intersect") {
       // Build an intersection by successive masks.
-      let maskId = "";
       rest.forEach((d, i) => {
-        const id = `${mid}_${i}`;
-        ctx.defs.push(
-          h("mask", id, { id, maskUnits: "userSpaceOnUse", x: -BIG, y: -BIG, width: 2 * BIG, height: 2 * BIG }, [
-            maskId ? h("g", "g", { mask: `url(#${maskId})` }, [h("path", "p", { d, fill: "#fff" })]) : h("path", "p", { d, fill: "#fff" }),
-          ]),
-        );
-        maskId = id;
+        const path = h("path", "p", { d, fill: "#fff" });
+        fillMask = define(ctx, "mask", `${mid}_${i}`, { maskUnits: "userSpaceOnUse", x: -BIG, y: -BIG, width: 2 * BIG, height: 2 * BIG }, [
+          fillMask ? h("g", "g", { mask: fillMask }, [path]) : path,
+        ]);
       });
-      fillMask = `url(#${maskId})`;
-    } else {
-      ctx.defs.push(h("mask", mid, { id: mid, maskUnits: "userSpaceOnUse", x: -BIG, y: -BIG, width: 2 * BIG, height: 2 * BIG }, kids));
-      fillMask = `url(#${mid})`;
-    }
+    } else fillMask = define(ctx, "mask", mid, { maskUnits: "userSpaceOnUse", x: -BIG, y: -BIG, width: 2 * BIG, height: 2 * BIG }, kids);
   }
   if (c.fill && c.fill.opacity > 0) {
     out.push(
@@ -253,7 +251,6 @@ function lensBlur(ctx: Ctx, key: string, m: Mat, H: number, pv: ResolvedPerspect
   const x1 = Math.max(...corners.map((c) => c[0])) + pad;
   const y1 = Math.max(...corners.map((c) => c[1])) + pad;
   const box = { x: num(x0), width: num(x1 - x0) };
-  const id = `lens_${key}`;
   const prims: VNode[] = [];
   let n = 0;
   const add = (tag: string, attrs: Record<string, string | number>, kids?: VNode[]) => {
@@ -285,8 +282,7 @@ function lensBlur(ctx: Ctx, key: string, m: Mat, H: number, pv: ResolvedPerspect
     from = to;
   }
   // sRGB on purpose: linear light would bloom more, but at 8 bits it tints the darks.
-  ctx.defs.push(h("filter", id, { id, filterUnits: "userSpaceOnUse", ...box, y: num(y0), height: num(y1 - y0), "color-interpolation-filters": "sRGB" }, prims));
-  return `url(#${id})`;
+  return define(ctx, "filter", `lens_${key}`, { filterUnits: "userSpaceOnUse", ...box, y: num(y0), height: num(y1 - y0), "color-interpolation-filters": "sRGB" }, prims);
 }
 
 function layerContent(ctx: Ctx, L: ResolvedLayer): VNode[] {
@@ -339,10 +335,9 @@ function layerContent(ctx: Ctx, L: ResolvedLayer): VNode[] {
         ];
         return [h("g", "lens", { filter: lens }, sheet)];
       }
-      const clip = `clip_${safe(L.id)}`;
-      ctx.defs.push(h("clipPath", clip, { id: clip }, [h("rect", "r", { x: 0, y: 0, width: c.width, height: c.height })]));
+      const clip = define(ctx, "clipPath", `clip_${safe(L.id)}`, {}, [h("rect", "r", { x: 0, y: 0, width: c.width, height: c.height })]);
       const inner: Ctx = { ...ctx, scene: c.scene };
-      return [h("g", "nest", { "clip-path": `url(#${clip})` }, sceneBody(inner, c.scene, true))];
+      return [h("g", "nest", { "clip-path": clip }, sceneBody(inner, c.scene, true))];
     }
   }
 }
@@ -351,7 +346,6 @@ function layerContent(ctx: Ctx, L: ResolvedLayer): VNode[] {
 function effectFilter(ctx: Ctx, L: ResolvedLayer): string | undefined {
   const fx = L.effects.filter((e) => e.kind !== "gradientOverlay");
   if (!fx.length) return undefined;
-  const id = `fx_${safe(L.id)}`;
   const prims: VNode[] = [];
   let cur = "SourceGraphic";
   let n = 0;
@@ -405,8 +399,7 @@ function effectFilter(ctx: Ctx, L: ResolvedLayer): string | undefined {
   }
   if (!prims.length) return undefined;
   const { width: W, height: H } = ctx.scene;
-  ctx.defs.push(h("filter", id, { id, filterUnits: "userSpaceOnUse", x: -W, y: -H, width: 3 * W, height: 3 * H, "color-interpolation-filters": "sRGB" }, prims));
-  return `url(#${id})`;
+  return define(ctx, "filter", `fx_${safe(L.id)}`, { filterUnits: "userSpaceOnUse", x: -W, y: -H, width: 3 * W, height: 3 * H, "color-interpolation-filters": "sRGB" }, prims);
 }
 
 /** Gradient overlay effects: a gradient clipped to the layer's own alpha. */
@@ -416,9 +409,8 @@ function gradientOverlays(ctx: Ctx, L: ResolvedLayer, content: VNode[]): VNode[]
     if (e.kind !== "gradientOverlay" || e.opacity <= 0) return;
     const key = `${safe(L.id)}_go${i}`;
     const fill = paintRef(ctx, { kind: e.gradient, stops: e.stops, start: e.start, end: e.end }, key);
-    const mid = `gm_${key}`;
-    ctx.defs.push(h("mask", mid, { id: mid, maskUnits: "userSpaceOnUse", x: -BIG, y: -BIG, width: 2 * BIG, height: 2 * BIG, style: "mask-type:alpha" }, content));
-    out.push(h("g", `go${i}`, { mask: `url(#${mid})` }, [h("path", "p", { d: BIG_RECT, fill, opacity: e.opacity < 1 ? num(e.opacity) : undefined })]));
+    const mask = define(ctx, "mask", `gm_${key}`, { maskUnits: "userSpaceOnUse", x: -BIG, y: -BIG, width: 2 * BIG, height: 2 * BIG, style: "mask-type:alpha" }, content);
+    out.push(h("g", `go${i}`, { mask }, [h("path", "p", { d: BIG_RECT, fill, opacity: e.opacity < 1 ? num(e.opacity) : undefined })]));
   });
   return out;
 }
@@ -441,13 +433,11 @@ function layerMask(ctx: Ctx, L: ResolvedLayer): string | undefined {
     if (m.mode === "add") kids.push(shape(m, "#fff", `m${i}`));
     else if (m.mode === "subtract") kids.push(shape(m, "#000", `m${i}`));
     else {
-      const sub = `${id}_i${i}`;
-      ctx.defs.push(h("mask", sub, { id: sub, maskUnits: "userSpaceOnUse", x: -BIG, y: -BIG, width: 2 * BIG, height: 2 * BIG }, [shape(m, "#fff", "p")]));
-      kids = [h("g", `ig${i}`, { mask: `url(#${sub})` }, kids)];
+      const mask = define(ctx, "mask", `${id}_i${i}`, { maskUnits: "userSpaceOnUse", x: -BIG, y: -BIG, width: 2 * BIG, height: 2 * BIG }, [shape(m, "#fff", "p")]);
+      kids = [h("g", `ig${i}`, { mask }, kids)];
     }
   });
-  ctx.defs.push(h("mask", id, { id, maskUnits: "userSpaceOnUse", x: -BIG, y: -BIG, width: 2 * BIG, height: 2 * BIG }, kids));
-  return `url(#${id})`;
+  return define(ctx, "mask", id, { maskUnits: "userSpaceOnUse", x: -BIG, y: -BIG, width: 2 * BIG, height: 2 * BIG }, kids);
 }
 
 function layerNode(ctx: Ctx, L: ResolvedLayer, keyPrefix = "", selectable = true): VNode {
@@ -475,15 +465,13 @@ function matteMask(ctx: Ctx, L: ResolvedLayer, src: ResolvedLayer | undefined): 
   let style = "mask-type:luminance";
   if (mode === "alpha") style = "mask-type:alpha";
   else if (mode === "lumaInverted" || mode === "alphaInverted") {
-    const fid = `${id}_inv`;
     // alphaInverted: draw white everywhere, then the matte in black (keeps its alpha).
     // lumaInverted: invert the matte's RGB, transparent areas count as black->white.
     const matrixValues = mode === "alphaInverted" ? "0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" : "-1 0 0 0 1  0 -1 0 0 1  0 0 -1 0 1  0 0 0 1 0";
-    ctx.defs.push(h("filter", fid, { id: fid, x: -BIG, y: -BIG, width: 2 * BIG, height: 2 * BIG, filterUnits: "userSpaceOnUse", "color-interpolation-filters": "sRGB" }, [h("feColorMatrix", "m", { type: "matrix", values: matrixValues })]));
-    kids = [h("path", "bg", { d: BIG_RECT, fill: "#fff" }), h("g", "inv", { filter: `url(#${fid})` }, content)];
+    const filter = define(ctx, "filter", `${id}_inv`, { x: -BIG, y: -BIG, width: 2 * BIG, height: 2 * BIG, filterUnits: "userSpaceOnUse", "color-interpolation-filters": "sRGB" }, [h("feColorMatrix", "m", { type: "matrix", values: matrixValues })]);
+    kids = [h("path", "bg", { d: BIG_RECT, fill: "#fff" }), h("g", "inv", { filter }, content)];
   }
-  ctx.defs.push(h("mask", id, { id, maskUnits: "userSpaceOnUse", x: -BIG, y: -BIG, width: 2 * BIG, height: 2 * BIG, style }, kids));
-  return `url(#${id})`;
+  return define(ctx, "mask", id, { maskUnits: "userSpaceOnUse", x: -BIG, y: -BIG, width: 2 * BIG, height: 2 * BIG, style }, kids);
 }
 
 function sceneBody(ctx: Ctx, scene: ResolvedScene, nested: boolean): VNode[] {

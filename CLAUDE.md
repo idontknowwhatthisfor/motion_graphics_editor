@@ -273,6 +273,14 @@ when closing (keeps both). Scripts may PUT without `base`. Non-GET /api calls
 from another Origin are refused. Look folders up with `folderName()`, never
 safeName(): Finder-made names may hold accents.
 
+Repaint, frame times and colours (Dec 2026, found while building a beat-timed
+reveal; tests/repaint.test.ts):
+- Chrome does not repaint what a mask covers when a mask INSIDE that mask
+  changes, so animated crops, intersect masks and cropped mattes kept their
+  first value. Every mask, filter, gradient and clip now goes through
+  `define()` in renderer.ts, whose id carries a fingerprint of the content: a
+  change inside changes every id above it. Never push to `ctx.defs` directly.
+
 Milestone 2 (P1) is complete. Then, in PRD order:
 1. Resolve-ready export polish and Gate 1 (kp finishes a 15 s overlay by hand).
 2. Mask path and gradient handles in the viewer; local font list.
