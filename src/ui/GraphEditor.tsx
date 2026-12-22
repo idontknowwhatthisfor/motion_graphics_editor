@@ -19,7 +19,7 @@ import { rawValueAt } from "../core/interpolate";
 import type { Command } from "../core/commands";
 import { getProp } from "../core/props";
 import type { Ease, Keyframe, Layer, Prop } from "../core/types";
-import { asBezier, clampShift, curveAt, curvesFor, easeAtKeys, formulaAt, formulaFor, formulaKeys, gridLines, hasCurve, hasFormula, keyValue, readsKeyframes, splitEase, withFormulas, withPart, type Curve, type KeyEase } from "./curves";
+import { asBezier, clampShift, curveAt, curvesFor, easeAtKeys, formulaAt, formulaFor, formulaKeys, gridLines, hasCurve, hasFormula, justBefore, keyValue, readsKeyframes, splitEase, withFormulas, withPart, type Curve, type KeyEase } from "./curves";
 import { fmtVal, NAME_W, propLabel, rowsFor, snap } from "./Timeline";
 import { activeComp, findLayer, getUI, run, setTime, setUI, snapTime, toast, useProject, useUI, type KeySel } from "./state";
 
@@ -417,7 +417,7 @@ export function GraphEditor({ body }: { body: React.RefObject<HTMLDivElement> })
     for (let x = 0; x <= size.w; x += 3) ts.add(T(x));
     p.keyframes?.forEach((k, i, all) => {
       ts.add(k.t);
-      if (all[i - 1]?.ease.kind === "hold") ts.add(k.t - 1e-6);
+      if (all[i - 1]?.ease.kind === "hold") ts.add(justBefore(k.t));
     });
     return [...ts]
       .filter((t) => X(t) >= -5 && X(t) <= size.w + 5)

@@ -8,7 +8,7 @@ import { parseProject, serializeProject } from "../src/core/project-io";
 import { lowerThirdProject } from "../src/core/samples";
 import type { Ease, Keyframe, Layer } from "../src/core/types";
 import { flattenReasons } from "../src/compiler/fusion";
-import { clampShift, curveAt, curvesFor, easeAtKeys, formulaAt, formulaFor, formulaKeys, gridLines, readsKeyframes, withFormulas, splitEase, withPart } from "../src/ui/curves";
+import { clampShift, curveAt, curvesFor, easeAtKeys, formulaAt, formulaFor, formulaKeys, gridLines, justBefore, readsKeyframes, withFormulas, splitEase, withPart } from "../src/ui/curves";
 
 const kf = (id: string, t: number, v: number | [number, number] | string, ease: Ease = { kind: "linear" }) => ({ id, t, v, ease }) as Keyframe;
 const label = (p: string) => p;
@@ -36,6 +36,13 @@ describe("curves of a layer", () => {
     const p = { value: "#000000", keyframes: [kf("a", 0, "#000000"), kf("b", 1, "#ffffff", { kind: "hold" }), kf("c", 2, "#ff0000")] };
     const c = { id: "c", path: "color", label: "", kind: "progress" as const, color: "" };
     expect([0, 0.5, 1.5, 2].map((t) => curveAt(c, p as never, t))).toEqual([0, 0.5, 1, 2]);
+  });
+
+  it("a hold steps straight up: the panel samples it just before the next keyframe", () => {
+    const p = { value: 0, keyframes: [kf("a", 0, 10, { kind: "hold" }), kf("b", 1, 90)] };
+    const c = { id: "c", path: "rotation", label: "", kind: "number" as const, color: "" };
+    expect([justBefore(1), 1].map((t) => curveAt(c, p, t))).toEqual([10, 90]);
+    expect(1 - justBefore(1)).toBeLessThan(1e-5); // far less than the width of the line
   });
 });
 

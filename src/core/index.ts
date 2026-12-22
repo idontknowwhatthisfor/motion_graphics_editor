@@ -1,4 +1,5 @@
 export * from "./types";
+export * from "./time";
 export * from "./easing";
 export * from "./color";
 export * from "./id";

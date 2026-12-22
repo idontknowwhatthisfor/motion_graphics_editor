@@ -13,6 +13,7 @@ import { rectPath } from "./geometry";
 import { newId } from "./id";
 import { valueAt } from "./interpolate";
 import { forEachProp, getProp } from "./props";
+import { TIME_EPS } from "./time";
 import { checkEase, checkKeyframeExtras, checkLayer, checkValueType, checkVec2, CommandError } from "./validate";
 import type {
   AnimValue,
@@ -136,7 +137,6 @@ function finite(n: unknown, what: string): number {
   return n;
 }
 
-const TIME_EPS = 1e-6;
 function upsertKeyframe(p: { value: AnimValue; keyframes?: Keyframe[] }, t: number, v: AnimValue, ease?: Ease) {
   p.keyframes ??= [];
   const existing = p.keyframes.find((k) => Math.abs(k.t - t) < TIME_EPS);

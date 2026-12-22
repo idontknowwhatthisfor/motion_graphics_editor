@@ -7,6 +7,7 @@ import { applyEase } from "../core/easing";
 import { checkExpression } from "../core/evaluate";
 import { isAnimated, rawValueAt } from "../core/interpolate";
 import { getProp, listProps } from "../core/props";
+import { TIME_EPS } from "../core/time";
 import { fitKeyframes, type FitKey } from "./fit";
 import type { AnimValue, Composition, Ease, Keyframe, Layer, Project, Prop, Vec2 } from "../core/types";
 
@@ -71,6 +72,8 @@ export function curveAt(c: Curve, p: Prop, t: number): number {
     if (t < k[i + 1].t) return i + (k[i].ease.kind === "hold" ? 0 : applyEase(k[i].ease, (t - k[i].t) / (k[i + 1].t - k[i].t)));
   return k.length - 1;
 }
+/** The last moment a held value is still seen before the keyframe at t: anything closer already counts as t. */
+export const justBefore = (t: number) => t - 2 * TIME_EPS;
 /** `v` with this curve's part replaced by n. */
 export function withPart(c: Curve, v: AnimValue, n: number): AnimValue {
   if (c.kind === "number") return n;

@@ -274,12 +274,17 @@ from another Origin are refused. Look folders up with `folderName()`, never
 safeName(): Finder-made names may hold accents.
 
 Repaint, frame times and colours (Dec 2026, found while building a beat-timed
-reveal; tests/repaint.test.ts):
+reveal; tests/repaint.test.ts, tests/frame-times.test.ts):
 - Chrome does not repaint what a mask covers when a mask INSIDE that mask
   changes, so animated crops, intersect masks and cropped mattes kept their
   first value. Every mask, filter, gradient and clip now goes through
   `define()` in renderer.ts, whose id carries a fingerprint of the content: a
   change inside changes every id above it. Never push to `ctx.defs` directly.
+- A nested comp's time is a sum with float noise, which put about a quarter of
+  its frames a hair before their own layers and hold keys: one frame late.
+  Compare times with `reached()` (src/core/time.ts, 1e-6 s), never with
+  `t >= inPoint`. evaluateComposition also puts the time back on its frame, so
+  formulas agree with the comp opened on its own.
 
 Milestone 2 (P1) is complete. Then, in PRD order:
 1. Resolve-ready export polish and Gate 1 (kp finishes a 15 s overlay by hand).

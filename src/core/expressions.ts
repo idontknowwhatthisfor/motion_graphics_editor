@@ -22,6 +22,7 @@
  * mixColor(a, b, t), brand("Primary") for a brand kit colour.
  */
 import { lerpColor } from "./color";
+import { reached, TIME_EPS } from "./time";
 import type { AnimValue, Color, Keyframe, Prop } from "./types";
 
 export class ExpressionError extends Error {}
@@ -289,10 +290,10 @@ function loop(ctx: ExprContext, args: V[], out: boolean): V {
   const last = kfs[kfs.length - 1];
   const span = last.t - first.t;
   const t = ctx.time;
-  if (span <= 0 || (out ? t <= last.t : t >= first.t)) return ctx.value as V;
+  if (span <= 0 || (out ? reached(last.t, t) : reached(t, first.t))) return ctx.value as V;
   const rel = out ? t - first.t : last.t - t;
-  const cycles = Math.floor(rel / span);
-  const phase = rel - cycles * span;
+  const cycles = Math.floor((rel + TIME_EPS) / span);
+  const phase = Math.max(0, rel - cycles * span);
   const raw = (x: number) => ctx.rawAt(x) as V;
   switch (type) {
     case "pingpong": {

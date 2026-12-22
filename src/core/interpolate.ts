@@ -1,5 +1,6 @@
 import { lerpColor } from "./color";
 import { applyEase } from "./easing";
+import { reached } from "./time";
 import type { AnimValue, Color, Keyframe, PathData, Prop, Vec2 } from "./types";
 
 export function isAnimated(p: Prop): boolean {
@@ -82,20 +83,20 @@ export function rawValueAt<T extends AnimValue>(p: Prop<T>, t: number): T {
   const k = sorted(p.keyframes);
   if (t <= k[0].t) return k[0].v;
   const last = k[k.length - 1];
-  if (t >= last.t) return last.v;
+  if (reached(t, last.t)) return last.v;
   // binary search for segment
   let lo = 0;
   let hi = k.length - 1;
   while (hi - lo > 1) {
     const mid = (lo + hi) >> 1;
-    if (k[mid].t <= t) lo = mid;
+    if (reached(t, k[mid].t)) lo = mid;
     else hi = mid;
   }
   const a = k[lo];
   const b = k[hi];
   const span = b.t - a.t;
   if (span <= 0) return b.v;
-  const u = applyEase(a.ease, (t - a.t) / span);
+  const u = applyEase(a.ease, Math.max(0, t - a.t) / span);
   if (a.ease.kind === "hold") return a.v;
   return lerpValue(a, b, u);
 }

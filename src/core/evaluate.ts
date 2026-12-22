@@ -10,6 +10,7 @@ import { ExpressionError, evaluateExpression, seedOf } from "./expressions";
 import { ellipseToD, layerMatrix, multiply, offsetPathD, pathToD, rectToD, repeatMatrix, trimDash, type Mat } from "./geometry";
 import { rawValueAt, setExpressionHook, valueAt, type ExpressionHook } from "./interpolate";
 import { forEachProp, getProp } from "./props";
+import { reached, TIME_EPS } from "./time";
 import type {
   AnimValue,
   BrandKit,
@@ -308,7 +309,7 @@ function resolveContent(layer: Layer, t: number, assets: Map<string, Asset>, ass
       const depth = (opts.depth ?? 0) + 1;
       const ct = t - layer.inPoint + layer.timeOffset;
       const scene =
-        depth > MAX_NEST || ct < 0 || ct >= child.duration
+        depth > MAX_NEST || !reached(ct, 0) || reached(ct, child.duration)
           ? null
           : prefixScene(evaluateComposition(project, child, ct, { ...opts, depth }), layer.id);
       const pv = layer.perspective;
@@ -526,6 +527,10 @@ export function evaluateComposition(
   t: number,
   opts: EvaluateOptions = {},
 ): ResolvedScene {
+  // A nested comp's time is a sum and carries float noise. Put a time that is meant to be on a
+  // frame back on it, so formulas also see what they see when the comp is opened on its own.
+  const frame = snapToFrame(t, comp.fps);
+  if (Math.abs(t - frame) < TIME_EPS) t = frame;
   const prevHook = setExpressionHook(expressionHook(comp, project.brand));
   try {
     return evaluateCompositionInner(project, comp, t, opts);
@@ -559,7 +564,7 @@ function evaluateCompositionInner(project: EvalProject, comp: Composition, t: nu
       })), ...(crop ? [{ id: "crop", mode: "intersect" as const, inverted: false, opacity: 1, ...crop }] : [])],
       matte: l.matte,
       isMatteSource: matteSources.has(l.id),
-      active: l.visible && t >= l.inPoint && t < l.outPoint,
+      active: l.visible && reached(t, l.inPoint) && !reached(t, l.outPoint),
       content: resolveContent(l, t, assets, assetUrl, project, opts),
       effects: resolveEffects(l.effects, t),
     });

@@ -353,6 +353,24 @@ describe("Fusion export: transforms, parenting, easing, holds", () => {
     expect(m.input("Box_Merge", "Blend", 105)).toBe(0);
   });
 
+  it("switches layers and holds on the same frames as the editor, also when their times are a hair off", () => {
+    for (const time of [(f: number) => f / 30, (f: number) => Math.round((f / 30) * 1e6) / 1e6, (f: number) => (f + 7) / 30 - 7 / 30]) {
+      const ed = new Editor(makeProject("T"));
+      const box = add(ed, "solid", { name: "Box", position: [900, 500] });
+      ed.must([
+        { type: "layer.update", layerId: box, patch: { inPoint: time(5), outPoint: time(47) } },
+        { type: "prop.setKeyframes", layerId: box, path: "transform.rotation", keyframes: [0, 11, 20, 29, 38].map((f, i) => ({ t: time(f), v: 10 * i, ease: { kind: "hold" as const } })) },
+      ]);
+      const { m, comp } = compile(ed.project);
+      const { transforms } = m.layerChain("Box_Merge");
+      for (let f = 0; f < 60; f++) {
+        const L = evaluateComposition(ed.project, comp, f / 30).layers[0];
+        expect(m.input("Box_Merge", "Blend", f), `frame ${f}`).toBeCloseTo(L.active ? 1 : 0, 6);
+        if (L.active) expect(-(m.input(transforms[0], "Angle", f) as number), `frame ${f}`).toBeCloseTo((Math.atan2(L.matrix[1], L.matrix[0]) * 180) / Math.PI, 6);
+      }
+    }
+  });
+
   it("keeps keyframe times in seconds when the export frame rate changes", () => {
     const { ed, child } = build();
     const { m, comp } = compile(ed.project, { fps: 60 });

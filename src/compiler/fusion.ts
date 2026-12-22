@@ -41,6 +41,7 @@
 import { parseColor } from "../core/color";
 import { expressionHook } from "../core/evaluate";
 import { setExpressionHook, valueAt } from "../core/interpolate";
+import { TIME_EPS } from "../core/time";
 import type { Asset, BlendMode, Composition, Ease, Keyframe, Layer, PathData, Project, Prop, ShapeLayer, Vec2 } from "../core/types";
 
 /** Fusion measures mask sizes, polyline points and Text+ size in image widths. */
@@ -348,6 +349,11 @@ export function compileToFusion(project: Project, opts: FusionOptions): FusionRe
 
     // --- turning properties into channels
     const sampleFrames = Array.from({ length: frames }, (_, f) => f);
+    /** A time in frames: a whole number when it is meant to be on a frame, without float noise (as in evaluate.ts). */
+    const toFrame = (t: number) => {
+      const f = Math.round(t * fps);
+      return Math.abs(t - f / fps) < TIME_EPS ? f : t * fps;
+    };
     /** Channels of a property after an affine-per-component `map`; bakes expressions and curved motion paths. */
     function channels<T extends Vec2 | number | string>(p: Prop<T>, map: (v: T) => number[], label: string): Anim[] {
       const n = map(p.value).length;
@@ -359,7 +365,7 @@ export function compileToFusion(project: Project, opts: FusionOptions): FusionRe
       }
       if (!p.keyframes?.length) return map(p.value).map(constant);
       const ks = [...p.keyframes].sort((a, b) => a.t - b.t) as Keyframe<T>[];
-      return Array.from({ length: n }, (_, c) => collapse(ks.map((k) => ({ f: k.t * fps, v: map(k.v)[c], ease: k.ease }))));
+      return Array.from({ length: n }, (_, c) => collapse(ks.map((k) => ({ f: toFrame(k.t), v: map(k.v)[c], ease: k.ease }))));
     }
     /** Samples of a function of time as a baked channel. */
     function sampled(fn: (t: number) => number, label: string): Anim {
@@ -373,8 +379,8 @@ export function compileToFusion(project: Project, opts: FusionOptions): FusionRe
     }
     /** Zero outside the layer's in/out points (frames fin..fout are visible). */
     function windowed(a: Anim, inPoint: number, outPoint: number, at: (t: number) => number): Anim {
-      const fin = Math.max(0, Math.ceil(inPoint * fps - 1e-6));
-      const fout = Math.min(last, Math.ceil(outPoint * fps - 1e-6) - 1);
+      const fin = Math.max(0, Math.ceil(toFrame(inPoint)));
+      const fout = Math.min(last, Math.ceil(toFrame(outPoint)) - 1);
       if (fout < fin) return constant(0);
       if (fin <= 0 && fout >= last) return a;
       const pts: FPoint[] = [];
