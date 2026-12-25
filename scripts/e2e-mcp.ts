@@ -110,11 +110,11 @@ const approve = async () => {
   await page.locator(".modal button.primary", { hasText: "Allow export" }).click();
 };
 const prog: number[] = [];
-const waited = client.callTool({ name: "export_start", arguments: { format: "gif", fps: 10, width: 320, wait: true } }, undefined, { onprogress: (p) => prog.push(p.progress), timeout: 600_000, resetTimeoutOnProgress: true });
+const waited = client.callTool({ name: "export_start", arguments: { format: "gif", fps: 30, width: 1920, wait: true } }, undefined, { onprogress: (p) => prog.push(p.progress), timeout: 600_000, resetTimeoutOnProgress: true });
 await approve();
 const w = JSON.parse((await waited as { content: { text: string }[] }).content[0].text);
 check(w.status === "done" && prog.length >= 3 && prog.at(-1) === w.total, `export_start wait:true finished with ${prog.length} progress updates (${w.status}, ${w.done}/${w.total})`);
-const long = data("export_start", { format: "prores4444" });
+const long = data("export_start", { format: "webm", width: 3840, fps: 60 }); // slow to compress, so there is time to cancel
 await approve();
 const j3 = await long;
 const ctl = new AbortController();

@@ -16,19 +16,27 @@ export const SVG_NS = "http://www.w3.org/2000/svg";
 const XHTML_NS = "http://www.w3.org/1999/xhtml";
 const XLINK_NS = "http://www.w3.org/1999/xlink";
 
+/** The elements that are not SVG. */
+const HTML_TAGS = ["video", "div", "canvas"];
+
 const state = new WeakMap<Element, VNode>();
+
+let changes = 0;
+/** Counts every change patching makes to the page. The same number before and after means the same picture. */
+export const domChanges = () => changes;
 
 export function h(tag: string, key: string, attrs: Attrs = {}, children?: VNode[] | string): VNode {
   return typeof children === "string" ? { tag, key, attrs, text: children } : { tag, key, attrs, children };
 }
 
 function create(doc: Document, v: VNode): Element {
-  const el = v.tag === "video" || v.tag === "div" ? doc.createElementNS(XHTML_NS, v.tag) : doc.createElementNS(SVG_NS, v.tag);
+  const el = doc.createElementNS(HTML_TAGS.includes(v.tag) ? XHTML_NS : SVG_NS, v.tag);
   update(el, undefined, v);
   return el;
 }
 
 function setAttr(el: Element, k: string, val: string | number | undefined | null) {
+  changes++;
   if (val === undefined || val === null) {
     el.removeAttribute(k);
     return;
@@ -43,10 +51,13 @@ function setAttr(el: Element, k: string, val: string | number | undefined | null
 
 function update(el: Element, prev: VNode | undefined, v: VNode) {
   const pa = prev?.attrs ?? {};
-  for (const k of Object.keys(pa)) if (!(k in v.attrs)) el.removeAttribute(k);
+  for (const k of Object.keys(pa)) if (!(k in v.attrs)) setAttr(el, k, null);
   for (const [k, val] of Object.entries(v.attrs)) if (pa[k] !== val || !prev) setAttr(el, k, val);
   if (v.text !== undefined) {
-    if (prev?.text !== v.text || !prev) el.textContent = v.text;
+    if (prev?.text !== v.text || !prev) {
+      changes++;
+      el.textContent = v.text;
+    }
   } else if (v.children) patchChildren(el, v.children);
   state.set(el, v);
 }
@@ -67,7 +78,13 @@ export function patchChildren(parent: Element, next: VNode[]) {
       update(el, state.get(el), v);
     } else el = create(doc, v);
     const at = parent.children[i] ?? null;
-    if (at !== el) parent.insertBefore(el, at);
+    if (at !== el) {
+      changes++;
+      parent.insertBefore(el, at);
+    }
   });
-  while (parent.children.length > next.length) parent.lastElementChild!.remove();
+  while (parent.children.length > next.length) {
+    changes++;
+    parent.lastElementChild!.remove();
+  }
 }

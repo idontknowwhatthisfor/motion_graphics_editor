@@ -20,7 +20,7 @@ scripts/tests ───────┘        plain-JSON commands               
                                    │                   frame checks and export all use it
             compileToHyperFrames (src/compiler/hyperframes.ts) -> index.html + GSAP timeline
                                    │
-            export: HyperFrames CLI (pinned 0.9.4) or direct Playwright+FFmpeg (scripts/lib/node-export.ts)
+            export: direct, raw pixels from Chrome into FFmpeg (scripts/lib/node-export.ts), or HyperFrames CLI (pinned 0.9.4)
 ```
 
 - **Project format** (`src/core/types.ts`): versioned JSON. Times are in
@@ -217,11 +217,10 @@ if drawing still fails it shows the error, keeps saving (autosave and
 flush-save), and retries after every project change. Old files may hold paths
 under unknown geometry kinds; they draw as paths and stay editable.
 
-Parallel export (Dec 2026, tests/export-order.test.ts): the direct exporter
-draws frames in EXPORT_PAGES (2) Chrome pages and `inOrder()` puts them back
-in order for FFmpeg, with at most that many frames in memory. Measured on
-kp's Mac, ProRes 1080p: 30-layer test 47 s -> 31 s, +260 MB peak; PNG frames
-byte-identical to one page. `npm run export -- ... --pages n` overrides it.
+Screenshot export (tests/export-order.test.ts): the slow way, now only the
+fallback (see "Fast exports"). EXPORT_PAGES (2) Chrome pages take a PNG per
+frame and `inOrder()` puts them back in order for FFmpeg. Force it with
+`npm run export -- ... --engine screenshots [--pages n]`.
 
 3D tilt (Dec 2026, kp asked; tests/perspective.test.ts): precomp layers take
 an optional `perspective {tiltX, tiltY, distance}` (layer.update patch; null
@@ -287,9 +286,52 @@ tests/export-color.test.ts):
   `t >= inPoint`. evaluateComposition also puts the time back on its frame, so
   formulas agree with the comp opened on its own.
 - Exports convert to Rec.709 and are tagged as such (`rec709()` in
-  node-export.ts); files from before are BT.601 without tags. The tags go on
+  encoder.ts); files from before are BT.601 without tags. The tags go on
   the frames with setparams, because FFmpeg 9 ignores most of the output
   options. Stills of Rec.709 clips are marked sRGB, or Chrome draws them darker.
+
+Fast exports (Dec 2026, kp asked for Resolve-like speed;
+tests/export-raw.test.ts, clips.test.ts, encoder.test.ts).
+Measured on kp's Mac, 1080p ProRes 4444:
+
+| | before | after |
+|---|---|---|
+| engine test, 450 frames, all moving | 32 s | 7.4 s |
+| templates / Pie Chart, 240 frames | 16 s | 2.8 s |
+| fesgas_dms / Chart Sera, 2204 frames, 89 different | 17.5 fps (~2 min) | 2.6 s |
+| untitled / Main, 600 frames, video layers | 3.1 fps (~3 min) | 23 s |
+| bem-part1 / Main, 769 frames, tilt, lens blur, sound | 1.8 fps (~7 min) | 49 s |
+
+- Raw frames: src/compiler/capture.ts runs in the page, draws it on a canvas
+  (`content="drawable"`, drawElementImage; Chrome 157+), reads it with
+  VideoFrame.copyTo and POSTs the changed rows to scripts/lib/frame-server.ts.
+  A frame that changes nothing is not drawn or sent: `SvgRenderer.render()`
+  returns false when patching touched nothing (`domChanges()` in vdom.ts), so
+  never change the drawing's DOM anywhere else.
+- The page is opened in a browser context made over CDP, which Playwright does
+  not track. On a tracked page every upload is also copied to Playwright and
+  takes many times as long. Needs `--disable-frame-rate-limit` (else 60 fps at
+  most) and `--expose-gc` (Chrome keeps uploads until a cleanup: 2 GB).
+- Do not read the canvas with getImageData: Chrome then moves it to the CPU
+  and draws slightly differently. Without Graphite, Chrome is 11 times slower.
+- Every export compares its middle frame with a screenshot (`looksLike`).
+  That, or any CaptureError, falls back to screenshots with a note in the
+  dialog. It only catches big mistakes; the tests hold the fine ones.
+- Tilted sheets in exports: drawn on a canvas, Chrome 159 draws straight
+  through the tilt and makes curved strokes too thick. So `flatSheet`
+  (renderer.ts) gives each sheet a canvas of its own, drawn flat first, as
+  large as what the frame shows of its content (`sheetPart`, bounds.ts). A
+  floor that runs to the horizon falls back to screenshots.
+- encoder.ts: Apple's ProRes encoder (prores_videotoolbox; `checkProRes` tries
+  it at the export's size, else prores_ks). In ProRes and PNG a picture that
+  stays is encoded once; mov.ts lists it again in the file's index and FFmpeg
+  copies that into a normal file. Files are made in .cache/export-<id>/ and
+  moved to renders/ when finished.
+- clips.ts: video layers are decoded by FFmpeg while exporting and handed over
+  as BMP with alpha, frame-exact also after a jump. HDR clips still go through
+  extractStills.
+- Node 26: spawnSync with a large input and output froze about 1 time in 160.
+  Use spawn for picture data.
 
 Milestone 2 (P1) is complete. Then, in PRD order:
 1. Resolve-ready export polish and Gate 1 (kp finishes a 15 s overlay by hand).

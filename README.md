@@ -98,6 +98,8 @@ DaVinci Resolve over a coloured clip and check the edges.
 - Projects autosave to `projects/<name>/`, with versions every 2 minutes.
 - Export › Resolve-ready preset writes ProRes 4444 with alpha to `renders/`.
   The dialog also offers WebM with alpha, GIF, MP4 and a PNG sequence.
+  Pictures that stay on screen are drawn only once, so overlays that move for
+  a second and then hold export in a few seconds, however long they are.
   In Resolve, set Clip Attributes › Alpha Mode to Straight if edges look dark.
 
 ## Let Claude edit the project
@@ -123,6 +125,7 @@ it asks with a small form. Long exports report progress, and stopping
 Claude's request cancels the export.
 
 Command line export: `npm run export -- projects/<name>/project.json --resolve`
-(add `--engine hyperframes` to render with HyperFrames).
+(add `--engine hyperframes` to render with HyperFrames, or `--engine
+screenshots` for the slower exporter that needs no recent Chrome).
 
 See `CLAUDE.md` for architecture and what comes next.

@@ -16,7 +16,7 @@ import { makeProject } from "../src/core/factory";
 import { ellipseToD } from "../src/core/geometry";
 import { parseProject, serializeProject } from "../src/core/project-io";
 import type { ShapeLayer, TextLayer } from "../src/core/types";
-import { withFallback } from "../src/render/renderer";
+import { withFallback } from "../src/render/font";
 
 let editor: Editor;
 let port: LocalPort;

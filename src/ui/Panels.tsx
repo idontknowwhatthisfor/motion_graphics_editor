@@ -219,7 +219,7 @@ function ExportDialog() {
         )}
         {job && st?.status === "done" && !!st.notes?.length && (
           <div className="small" data-testid="export-notes">
-            <strong>Fusion notes</strong>
+            <strong>{format === "fusion" ? "Fusion notes" : "Good to know"}</strong>
             <ul>
               {st.notes.map((n, i) => (
                 <li key={i}>{n}</li>

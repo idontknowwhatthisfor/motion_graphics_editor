@@ -1,15 +1,14 @@
 /**
  * Chrome repaints what a mask covers when that mask changes, but not when a
  * mask INSIDE that mask changes: an animated crop kept showing its first value.
- * These tests draw several frames on one page, as the preview and the exporter
- * do, and measure the picture.
+ * These tests draw several frames on one page, as the preview does, and on the
+ * canvas an export uses, and measure the pictures.
  */
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import type { Browser } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -17,6 +16,7 @@ import { Editor, evaluateComposition, makeComposition, makeProject, rectPath, ty
 import { compileToHyperFrames } from "../src/compiler/hyperframes";
 import { sceneToVNodes } from "../src/render/renderer";
 import type { VNode } from "../src/render/vdom";
+import { FrameServer } from "../scripts/lib/frame-server";
 import { launchBrowser, openComposition, ROOT, seekAndShoot } from "../scripts/lib/node-export";
 
 const [W, H, FPS] = [320, 640, 24];
@@ -68,11 +68,11 @@ describe.concurrent("repainting masks inside masks", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  /** Draw FRAMES one after another on one page; returns raw RGBA pictures. */
+  /** FRAMES as RGBA pictures: drawn one after another on one page, and then the same frames of an export. */
   async function draw(project: Project): Promise<Buffer[]> {
     const out = mkdtempSync(join(dir, "comp-"));
-    const gsapSrc = pathToFileURL(createRequire(import.meta.url).resolve("gsap/dist/gsap.min.js")).href;
-    writeFileSync(join(out, "index.html"), compileToHyperFrames(project, { compId: project.compositions[0].id, runtimeJs, gsapSrc }).html);
+    copyFileSync(createRequire(import.meta.url).resolve("gsap/dist/gsap.min.js"), join(out, "gsap.min.js"));
+    writeFileSync(join(out, "index.html"), compileToHyperFrames(project, { compId: project.compositions[0].id, runtimeJs, gsapSrc: "gsap.min.js" }).html);
     const page = await openComposition(browser, out, W, H);
     try {
       const pics: Buffer[] = [];
@@ -82,11 +82,19 @@ describe.concurrent("repainting masks inside masks", () => {
         expect(r.stdout.length, String(r.stderr)).toBe(W * H * 4);
         pics.push(r.stdout);
       }
-      return pics;
+      const server = await FrameServer.start(out);
+      try {
+        const exported: Buffer[] = [];
+        for await (const { pixels } of server.frames(browser, { width: W, height: H, fps: FPS, total: Math.max(...FRAMES) + 1 })) exported.push(Buffer.from(pixels));
+        return [...pics, ...FRAMES.map((f) => exported[f])];
+      } finally {
+        server.close();
+      }
     } finally {
       await page.context().close();
     }
   }
+  const DRAWN = [...FRAMES, ...FRAMES];
   const alphaAt = (pic: Buffer, x: number, y: number) => pic[(y * W + x) * 4 + 3];
   /** Top and bottom edge of what is visible in the middle column. */
   const span = (pic: Buffer): [number, number] => {
@@ -103,7 +111,7 @@ describe.concurrent("repainting masks inside masks", () => {
     crop(pic);
     animate(pic, "transform.position", [120, 320], [200, 330]);
     const spans = (await draw(ed.project)).map(span);
-    FRAMES.forEach((f, i) => {
+    DRAWN.forEach((f, i) => {
       const L = evaluateComposition(ed.project, ed.project.compositions[0], at(f)).layers[0];
       const ys = [...L.masks[0].d.matchAll(/[ML]\S+ (\S+?)(?=[LZ])/g)].map((m) => Number(m[1]));
       const top = L.matrix[5];
@@ -168,7 +176,7 @@ describe.concurrent("repainting masks inside masks", () => {
       const s = setup();
       make(s);
       const spans = (await draw(s.ed.project)).map(span);
-      expect(spans).toEqual(FRAMES.map((f) => [20, 20 + visible(f)]));
+      expect(spans).toEqual(DRAWN.map((f) => [20, 20 + visible(f)]));
     }, 30_000);
 
   it("redraws an intersect mask whose opacity and feather are animated", async () => {
@@ -179,7 +187,7 @@ describe.concurrent("repainting masks inside masks", () => {
     animate(l, "masks.m2.opacity", 0, 100);
     animate(l, "masks.m2.feather", 0, 100);
     const pics = await draw(ed.project);
-    FRAMES.forEach((f, i) => {
+    DRAWN.forEach((f, i) => {
       const full = 25.5 * f;
       expect(Math.abs(alphaAt(pics[i], 160, 170) - full), `frame ${f}: opacity`).toBeLessThanOrEqual(3);
       const soft = [...Array(H).keys()].filter((y) => y > 170 && alphaAt(pics[i], 160, y) > full * 0.1 && alphaAt(pics[i], 160, y) < full * 0.9);

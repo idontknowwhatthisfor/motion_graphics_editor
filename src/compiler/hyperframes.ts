@@ -14,7 +14,7 @@
  * and redraws the SVG, so seeking the timeline to any time draws that frame
  * deterministically (no onUpdate callbacks, which seek() can suppress).
  */
-import type { Asset, Project } from "../core/types";
+import type { Asset, Composition, Project } from "../core/types";
 
 export interface CompileOptions {
   compId?: string;
@@ -52,21 +52,26 @@ export function exportedAssetPath(a: Asset): string {
   return `assets/${a.id}-${base}`.replace(/[^a-zA-Z0-9._/-]/g, "_");
 }
 
+/** A composition and every one nested in it. */
+export function usedCompositions(project: Project, compId: string): Composition[] {
+  const used: Composition[] = [];
+  const visit = (id: string) => {
+    const c = project.compositions.find((x) => x.id === id);
+    if (!c || used.includes(c)) return;
+    used.push(c);
+    for (const l of c.layers) if (l.type === "precomp") visit(l.compId);
+  };
+  visit(compId);
+  return used;
+}
+
 export function compileToHyperFrames(project: Project, opts: CompileOptions): CompiledComposition {
   const comp = project.compositions.find((c) => c.id === (opts.compId ?? project.activeCompId)) ?? project.compositions[0];
   const id = opts.htmlCompositionId ?? "main";
   const assetUrl = opts.assetUrl ?? exportedAssetPath;
 
-  // Only what this composition needs (itself plus nested comps); reference
-  // video is never exported (ED-17).
-  const needed: Project["compositions"] = [];
-  const visit = (cid: string) => {
-    const c = project.compositions.find((x) => x.id === cid);
-    if (!c || needed.some((x) => x.id === cid)) return;
-    needed.push({ ...c, layers: c.layers.filter((l) => l.type !== "reference") });
-    for (const l of c.layers) if (l.type === "precomp") visit(l.compId);
-  };
-  visit(comp.id);
+  // Only what this composition needs; reference video is never exported (ED-17).
+  const needed = usedCompositions(project, comp.id).map((c) => ({ ...c, layers: c.layers.filter((l) => l.type !== "reference") }));
   // Images are copied; videos too unless the exporter turned them into stills. Audio is mixed by FFmpeg, not drawn.
   const usedAssetIds = new Set(
     needed.flatMap((c) => c.layers.filter((l) => l.type === "image" || l.type === "video").map((l) => (l as { assetId: string }).assetId)),
@@ -133,8 +138,9 @@ export function compileToHyperFrames(project: Project, opts: CompileOptions): Co
         // tick, which could land after a __mgeSeek and redraw t = 0 over it.
         tl.fromTo(proxy, { t: 0 }, { t: ${comp.duration}, duration: ${comp.duration}, ease: "none", immediateRender: true, lazy: false }, 0);
         window.__timelines[${JSON.stringify(id)}] = tl;
-        // Direct hook for our own exporter and frame checks.
-        window.__mgeSeek = function (t) { player.seek(t); };
+        // Direct hook for our own exporter and frame checks; false when the picture did not change.
+        window.__mgeSeek = function (t) { return player.seek(t); };
+        window.__mgePlayer = player;
       })();
     </script>
   </body>

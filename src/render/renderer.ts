@@ -5,8 +5,10 @@
  */
 import type { CharState, ResolvedLayer, ResolvedMask, ResolvedPaint, ResolvedPerspective, ResolvedScene } from "../core/evaluate";
 import { seedOf } from "../core/expressions";
-import type { Mat } from "../core/geometry";
-import { h, patchChildren, SVG_NS, type Attrs, type VNode } from "./vdom";
+import { apply, IDENTITY, invert, multiply, type Mat } from "../core/geometry";
+import { around, cornersOf, sceneBox, spreadOf, type Box } from "./bounds";
+import { fontString, withFallback, type MeasureText } from "./font";
+import { domChanges, h, patchChildren, SVG_NS, type Attrs, type VNode } from "./vdom";
 
 const BIG = 100000;
 const BIG_RECT = `M${-BIG} ${-BIG}H${BIG}V${BIG}H${-BIG}Z`;
@@ -14,8 +16,6 @@ const BIG_RECT = `M${-BIG} ${-BIG}H${BIG}V${BIG}H${-BIG}Z`;
 const num = (n: number) => (Math.abs(n) < 1e-9 ? 0 : Math.round(n * 10000) / 10000);
 const matrix = (m: Mat) => `matrix(${m.map(num).join(" ")})`;
 const safe = (id: string) => id.replace(/[^a-zA-Z0-9_-]/g, "_");
-
-export type MeasureText = (text: string, font: string) => number;
 
 let sharedCtx: CanvasRenderingContext2D | null = null;
 export const canvasMeasure: MeasureText = (text, font) => {
@@ -29,6 +29,30 @@ interface Ctx {
   defs: VNode[];
   measure: MeasureText;
   scene: ResolvedScene;
+  /** Set for exports; see flatSheet. */
+  view?: View;
+}
+
+export interface RenderOptions {
+  /** For an export, drawn on a canvas: exported pixels per comp pixel (see flatSheet). */
+  density?: number;
+}
+
+/** What the exported frame shows of the comp being drawn. */
+interface View {
+  /** Size of the frame, and from the comp's pixels to the frame's. */
+  width: number;
+  height: number;
+  toFrame: Mat;
+  /** How far outside the frame something still shows, because a blur or shadow brings it in (px). */
+  reach: number;
+  /** Exported pixels per pixel of the frame. */
+  density: number;
+}
+const scaleOf = (m: Mat) => Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2]));
+/** The view from inside a layer. */
+function inside(view: View | undefined, L: ResolvedLayer): View | undefined {
+  return view && { ...view, toFrame: multiply(view.toFrame, L.matrix), reach: view.reach + spreadOf(L.effects) * scaleOf(view.toFrame) };
 }
 
 /**
@@ -60,20 +84,6 @@ function blurFilter(ctx: Ctx, amount: number): string {
   const known = ctx.defs.find((d) => d.key === key);
   if (known) return `url(#${known.attrs.id})`;
   return define(ctx, "filter", key, { x: "-50%", y: "-50%", width: "200%", height: "200%" }, [h("feGaussianBlur", "b", { stdDeviation: num(amount / 2) })]);
-}
-
-const GENERIC_FAMILIES = /^(serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-sans-serif|ui-serif|ui-monospace|ui-rounded)$/i;
-/**
- * The family list with a sans-serif fallback: a font that is not installed then
- * falls back to a sans face instead of the browser's default serif.
- */
-export function withFallback(family: string): string {
-  const parts = family.split(",").map((s) => s.trim()).filter(Boolean);
-  return parts.some((s) => GENERIC_FAMILIES.test(s)) ? family : [...parts, "sans-serif"].join(", ");
-}
-
-function fontString(c: { italic: boolean; weight: number; size: number; family: string }) {
-  return `${c.italic ? "italic " : ""}${c.weight} ${c.size}px ${withFallback(c.family)}`;
 }
 
 function textContent(ctx: Ctx, L: ResolvedLayer): VNode[] {
@@ -224,6 +234,80 @@ const LENS = 300;
  */
 const APERTURE = Array.from({ length: 8 }, (_, i) => [0.62 * Math.cos((i * Math.PI) / 4), 0.62 * Math.sin((i * Math.PI) / 4)] as const);
 
+/** Radius of the strongest lens blur on a sheet of height H (px); 0 = everything is sharp. */
+function lensRadius(H: number, pv: ResolvedPerspective): number {
+  if (!pv.dof) return 0;
+  const line = pv.origin[1] + pv.dof.focus;
+  const reach = Math.max(Math.abs(line), Math.abs(H - line)) - pv.dof.sharpZone;
+  const r = Math.min(80, ((LENS / pv.dof.fStop) * Math.abs(Math.tan((pv.tiltX * Math.PI) / 180)) * reach) / pv.distance);
+  return reach > 1 && r > 0.4 ? r : 0;
+}
+
+/** How finely something shown at this scale is drawn: in whole times when it is enlarged, else in steps of an eighth. */
+const fineness = (scale: number) => (scale > 1 ? Math.round(scale) : scale > 0.125 ? Math.ceil(scale * 8) / 8 : scale);
+/** Largest canvas for a sheet, in pixels: 20 times a full HD frame. */
+const SHEET_LIMIT = 40e6;
+
+/** The part of a tilted sheet that the exported frame shows, in the sheet's pixels, and how many canvas pixels each of them gets. */
+interface SheetPart {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  density: number;
+}
+/** Null when none of it shows. */
+function sheetPart(ctx: Ctx, view: View, scene: ResolvedScene, pv: ResolvedPerspective): SheetPart | null {
+  const scale = scaleOf(view.toFrame);
+  const content = sceneBox(scene, ctx.measure);
+  if (!content || scale * Math.max(scene.width, scene.height) < 0.5) return null; // empty, or smaller than a pixel
+  const seen = seenBy(view, view.reach + 2 * lensRadius(scene.height, pv) * scale + 8, pv);
+  // Rounded to 64 px, so the canvas keeps its size while the camera moves.
+  const [x, y] = [0, 1].map((i) => Math.floor(Math.max(content[i], seen?.[i] ?? -Infinity) / 64) * 64);
+  const [width, height] = [0, 1].map((i) => Math.ceil(Math.min(content[i + 2], seen?.[i + 2] ?? Infinity) / 64) * 64 - [x, y][i]);
+  if (width <= 0 || height <= 0) return null;
+  const wanted = view.density * fineness(scale);
+  const density = Math.min(wanted, Math.sqrt(SHEET_LIMIT / (width * height)));
+  // Seen up to the horizon, a wide sheet would come out blurred. The exporter takes screenshots instead.
+  if (density < wanted / 2) throw new Error("a nested comp is tilted too steeply");
+  return { x, y, width, height, density };
+}
+
+/** What a frame, and `pad` pixels around it, shows of the plane a tilted sheet lies in; null when that goes past the horizon. */
+function seenBy(view: View, pad: number, pv: ResolvedPerspective): Box | null {
+  const [a, b] = [(pv.tiltX * Math.PI) / 180, (pv.tiltY * Math.PI) / 180];
+  const [sa, ca, sb, cb] = [Math.sin(a), Math.cos(a), Math.sin(b), Math.cos(b)];
+  const d = pv.distance;
+  const back = invert(view.toFrame);
+  // `tilted` (bounds.ts) the other way: u = cb x / w and v = (sa sb x + ca y) / w, with w = 1 + (sb ca x - sa y) / d.
+  const points = cornersOf([-pad, -pad, view.width + pad, view.height + pad]).map((c) => {
+    const p = apply(back, c);
+    const [u, v] = [p[0] - pv.origin[0], p[1] - pv.origin[1]];
+    const m = [cb - (u * sb * ca) / d, (u * sa) / d, sa * sb - (v * sb * ca) / d, ca + (v * sa) / d];
+    const det = m[0] * m[3] - m[1] * m[2];
+    const x = (u * m[3] - v * m[1]) / det;
+    const y = (v * m[0] - u * m[2]) / det;
+    return 1 + (sb * ca * x - sa * y) / d > 0.05 ? [x + pv.origin[0], y + pv.origin[1]] : null;
+  });
+  return points.every((p) => p) ? around(points as number[][]) : null;
+}
+
+/**
+ * A tilted sheet for an export: its content drawn flat on a canvas of its own,
+ * which Chrome then tilts as a finished picture. That is what Chrome does on a
+ * normal page. Drawing the page on a canvas, as exports do, it draws right
+ * through the tilt instead, and curved strokes come out too thick (Chrome 159).
+ */
+function flatSheet(part: SheetPart, W: number, H: number, pv: ResolvedPerspective, body: VNode[]): VNode {
+  const { x, y, width, height, density } = part;
+  const tilt = `perspective(${num(pv.distance)}px) rotateX(${num(pv.tiltX)}deg) rotateY(${num(pv.tiltY)}deg)`;
+  return h("div", "d", { style: `width:${W}px;height:${H}px;transform-origin:${pv.origin.map((n) => `${num(n)}px`).join(" ")};transform:${tilt}` }, [
+    h("canvas", "flat", { width: Math.ceil(width * density), height: Math.ceil(height * density), content: "drawable", layoutsubtree: "", style: `position:absolute;left:${x}px;top:${y}px;width:${width}px;height:${height}px` }, [
+      h("div", "in", { drawable: "", style: `width:${width}px;height:${height}px` }, [h("svg", "s", { width, height, viewBox: `${x} ${y} ${width} ${height}`, style: "display:block;overflow:hidden" }, body)]),
+    ]),
+  ]);
+}
+
 /**
  * Depth of field of a tilted sheet. For a plane turned around a horizontal
  * axis the lens blur grows linearly with the screen distance from the focus
@@ -231,12 +315,11 @@ const APERTURE = Array.from({ length: 8 }, (_, i) => [0.62 * Math.cos((i * Math.
  * bands, all in one filter (the sheet itself is drawn once).
  */
 function lensBlur(ctx: Ctx, key: string, m: Mat, H: number, pv: ResolvedPerspective): string | undefined {
-  if (!pv.dof) return undefined;
-  const { fStop, focus, sharpZone } = pv.dof;
+  const maxR = lensRadius(H, pv);
+  if (!pv.dof || !maxR) return undefined;
+  const { focus, sharpZone } = pv.dof;
   const line = pv.origin[1] + focus;
   const reach = Math.max(Math.abs(line), Math.abs(H - line)) - sharpZone;
-  const maxR = Math.min(80, ((LENS / fStop) * Math.abs(Math.tan((pv.tiltX * Math.PI) / 180)) * reach) / pv.distance);
-  if (!(reach > 1 && maxR > 0.4)) return undefined;
   const det = m[0] * m[3] - m[1] * m[2];
   if (Math.abs(det) < 1e-9) return undefined;
   // Only what the composition's frame shows, seen from layer space, plus room
@@ -323,20 +406,25 @@ function layerContent(ctx: Ctx, L: ResolvedLayer): VNode[] {
         // SVG transforms are flat, so a tilted comp goes through an HTML box with a CSS 3D transform.
         const pv = c.perspective;
         const at = { x: 0, y: 0, width: c.width, height: c.height, style: "overflow:visible" };
+        const lens = lensBlur(ctx, safe(L.id), L.matrix, c.height, pv);
+        const nested: Ctx = { ...ctx, scene: c.scene };
+        const view = inside(ctx.view, L);
+        const part = view && sheetPart(ctx, view, c.scene, pv);
+        if (part === null) return [];
+        // What is nested in the sheet is seen through the part of it that is drawn.
+        if (part) nested.view = { width: part.width, height: part.height, toFrame: [1, 0, 0, 1, -part.x, -part.y], reach: 0, density: part.density };
+        const body = sceneBody(nested, c.scene, true);
         const o = `${num(pv.origin[0])}px ${num(pv.origin[1])}px`;
         const tilt = `perspective(${num(pv.distance)}px) rotateX(${num(pv.tiltX)}deg) rotateY(${num(pv.tiltY)}deg)`;
-        const lens = lensBlur(ctx, safe(L.id), L.matrix, c.height, pv);
-        const sheet = [
-          h("foreignObject", "tilt", at, [
-            h("div", "d", { style: `width:${c.width}px;height:${c.height}px;transform-origin:${o};transform:${tilt}` }, [
-              h("svg", "s", { width: c.width, height: c.height, style: "display:block;overflow:visible" }, sceneBody({ ...ctx, scene: c.scene }, c.scene, true)),
-            ]),
-          ]),
-        ];
-        return [h("g", "lens", { filter: lens }, sheet)];
+        const sheet = part
+          ? flatSheet(part, c.width, c.height, pv, body)
+          : h("div", "d", { style: `width:${c.width}px;height:${c.height}px;transform-origin:${o};transform:${tilt}` }, [
+              h("svg", "s", { width: c.width, height: c.height, style: "display:block;overflow:visible" }, body),
+            ]);
+        return [h("g", "lens", { filter: lens }, [h("foreignObject", "tilt", at, [sheet])])];
       }
       const clip = define(ctx, "clipPath", `clip_${safe(L.id)}`, {}, [h("rect", "r", { x: 0, y: 0, width: c.width, height: c.height })]);
-      const inner: Ctx = { ...ctx, scene: c.scene };
+      const inner: Ctx = { ...ctx, scene: c.scene, view: inside(ctx.view, L) };
       return [h("g", "nest", { "clip-path": clip }, sceneBody(inner, c.scene, true))];
     }
   }
@@ -487,8 +575,8 @@ function sceneBody(ctx: Ctx, scene: ResolvedScene, nested: boolean): VNode[] {
   return body;
 }
 
-export function sceneToVNodes(scene: ResolvedScene, measure: MeasureText): { defs: VNode[]; body: VNode[] } {
-  const ctx: Ctx = { defs: [], measure, scene };
+export function sceneToVNodes(scene: ResolvedScene, measure: MeasureText, { density }: RenderOptions = {}): { defs: VNode[]; body: VNode[] } {
+  const ctx: Ctx = { defs: [], measure, scene, view: density ? { width: scene.width, height: scene.height, toFrame: IDENTITY, reach: 0, density } : undefined };
   const body = sceneBody(ctx, scene, false);
   return { defs: ctx.defs, body };
 }
@@ -501,6 +589,7 @@ export class SvgRenderer {
   readonly svg: SVGSVGElement;
   private defs: SVGDefsElement;
   private body: SVGGElement;
+  options: RenderOptions = {};
   constructor(
     container: Element,
     private measure: MeasureText = canvasMeasure,
@@ -517,21 +606,26 @@ export class SvgRenderer {
     container.appendChild(this.svg);
   }
 
-  render(scene: ResolvedScene) {
+  /** Draw a scene. Returns false when it looks exactly like the one drawn before it. */
+  render(scene: ResolvedScene): boolean {
     const { width, height } = scene;
-    if (this.svg.getAttribute("viewBox") !== `0 0 ${width} ${height}`) {
+    const before = domChanges();
+    const resized = this.svg.getAttribute("viewBox") !== `0 0 ${width} ${height}`;
+    if (resized) {
       this.svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
       this.svg.setAttribute("width", String(width));
       this.svg.setAttribute("height", String(height));
     }
-    const { defs, body } = sceneToVNodes(scene, this.measure);
+    const { defs, body } = sceneToVNodes(scene, this.measure, this.options);
     patchChildren(this.defs, defs);
     patchChildren(this.body, body);
     // Reference video: seek to the right media time.
-    this.svg.querySelectorAll("video").forEach((v) => {
+    const videos = this.svg.querySelectorAll("video");
+    videos.forEach((v) => {
       const t = Number(v.getAttribute("data-time"));
       if (Number.isFinite(t) && Math.abs(v.currentTime - t) > 0.04) v.currentTime = t;
     });
+    return resized || videos.length > 0 || domChanges() !== before;
   }
 
   /** Local-space bounding box of a layer's content (for selection handles). */
