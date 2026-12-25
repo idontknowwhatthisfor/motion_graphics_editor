@@ -7,6 +7,7 @@ import { getProp, listProps } from "../core/props";
 import type { AudioLayer, Composition, Layer, Prop } from "../core/types";
 import { usePeaks } from "./audio";
 import { GraphEditor, graphFor } from "./GraphEditor";
+import type { PlaybackQuality } from "./pace";
 import { activeComp, getUI, run, setTime, setUI, snapTime, toast, useProject, useUI, type KeySel } from "./state";
 
 export const NAME_W = 280;
@@ -137,6 +138,7 @@ export function Timeline() {
   const keys = useUI((s) => s.keys);
   const graph = useUI((s) => s.graph);
   const playing = useUI((s) => s.playing);
+  const playbackQuality = useUI((s) => s.playbackQuality);
   const trackRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const playheadRef = useRef<HTMLDivElement>(null);
@@ -313,6 +315,28 @@ export function Timeline() {
         <button onClick={() => setTime(time - 1 / comp.fps)} title="Previous frame (←)">◀︎|</button>
         <button onClick={() => setUI((s) => ({ playing: !s.playing }))} title="Play/pause (Space)">{playing ? "❚❚" : "▶"}</button>
         <button onClick={() => setTime(time + 1 / comp.fps)} title="Next frame (→)">|▶︎</button>
+        <label title="Resolution while playing. Auto lowers it only when playback cannot keep up. Paused, and in exports, the picture is always at full quality.">
+          Playback{" "}
+          <select
+            value={playbackQuality}
+            data-testid="playback-quality"
+            onChange={(e) => {
+              const playbackQuality = e.target.value as PlaybackQuality;
+              setUI({ playbackQuality });
+              e.currentTarget.blur(); // or Space would open this menu instead of playing
+              try {
+                localStorage.setItem("mge:playback", playbackQuality);
+              } catch {
+                /* private mode */
+              }
+            }}
+          >
+            <option value="auto">Auto</option>
+            <option value="full">Full</option>
+            <option value="half">Half</option>
+            <option value="quarter">Quarter</option>
+          </select>
+        </label>
         <button onClick={() => run({ type: "marker.add", t: time, label: "" })} title="Add marker (M)">+ Marker</button>
         <button disabled={!selection.length} onClick={() => selection.forEach((id) => run({ type: "layer.split", layerId: id, t: time }))} title="Split selected layers at playhead (Cmd+Shift+D)">Split</button>
         <button className={graph ? "active" : ""} disabled={!graph && !selection.length} title="Keyframe curves of the selected layer (Shift+C)" data-testid="curves" onClick={toggleGraph}>Curves</button>

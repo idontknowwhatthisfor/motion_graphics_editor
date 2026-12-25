@@ -299,6 +299,16 @@ describe("tilted sheets", () => {
   };
   const drawn = (options: any, ...args: Parameters<typeof card>) => JSON.stringify(sceneToVNodes(card(...args), () => 10, options).body);
 
+  it("are laid out as large as a preview shows them, so Chrome does not paint four times the pixels", () => {
+    expect(drawn({})).toContain(`"width":${W},"height":${H}`);
+    const half = drawn({ shown: 0.5 });
+    expect(half).toContain(`viewBox":"0 0 ${W} ${H}"`);
+    expect(half).toContain(`"width":${W / 2},"height":${H / 2}`);
+    expect(half).toMatch(/perspective\(800px\) rotateX\(30deg\) rotateY\(0deg\) translate\(-240px,-135px\) scale\(2\)/);
+    expect(drawn({ shown: 0.25 }, 200)).toContain(`"width":${W / 2},"height":${H / 2}`); // the layer is scaled up twice
+    expect(drawn({ shown: 3 })).toContain(`"width":${W},"height":${H}`);
+  });
+
   it("get a canvas of the part an export shows, as fine as it is seen", () => {
     const canvas = (density: number, ...args: Parameters<typeof card>) => /"canvas".*?"width":(\d+),"height":(\d+).*?width:(\d+)px;height:(\d+)px/.exec(drawn({ density }, ...args))!.slice(1).map(Number);
     const near = (n: number) => Math.ceil(n / 64) * 64 + 64;

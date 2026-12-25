@@ -30,6 +30,8 @@ function Thumbnail({ name, project }: { name: string; project: Project }) {
     const comp = project.compositions.find((c) => c.id === project.activeCompId) ?? project.compositions[0];
     const assetUrl = (a: Asset) => (/^(data|blob|https?):/.test(a.src) ? a.src : `/projects/${encodeURIComponent(name)}/${a.src}`);
     const r = new SvgRenderer(ref.current!);
+    const small = ref.current!.clientWidth / comp.width;
+    r.options = small ? { shown: small } : {};
     try {
       r.render(evaluateComposition(project, comp, comp.duration / 2, { includeReference: false, assetUrl }));
       r.svg.setAttribute("width", "100%");

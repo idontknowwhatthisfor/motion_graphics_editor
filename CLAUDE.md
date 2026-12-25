@@ -290,8 +290,8 @@ tests/export-color.test.ts):
   the frames with setparams, because FFmpeg 9 ignores most of the output
   options. Stills of Rec.709 clips are marked sRGB, or Chrome draws them darker.
 
-Fast exports (Dec 2026, kp asked for Resolve-like speed;
-tests/export-raw.test.ts, clips.test.ts, encoder.test.ts).
+Fast exports and playback (Dec 2026, kp asked for Resolve-like speed;
+tests/export-raw.test.ts, clips.test.ts, encoder.test.ts, pace.test.ts).
 Measured on kp's Mac, 1080p ProRes 4444:
 
 | | before | after |
@@ -301,6 +301,7 @@ Measured on kp's Mac, 1080p ProRes 4444:
 | fesgas_dms / Chart Sera, 2204 frames, 89 different | 17.5 fps (~2 min) | 2.6 s |
 | untitled / Main, 600 frames, video layers | 3.1 fps (~3 min) | 23 s |
 | bem-part1 / Main, 769 frames, tilt, lens blur, sound | 1.8 fps (~7 min) | 49 s |
+| playing bem-part1 / Main in the Mac app | 6 fps | 30 fps |
 
 - Raw frames: src/compiler/capture.ts runs in the page, draws it on a canvas
   (`content="drawable"`, drawElementImage; Chrome 157+), reads it with
@@ -330,14 +331,20 @@ Measured on kp's Mac, 1080p ProRes 4444:
 - clips.ts: video layers are decoded by FFmpeg while exporting and handed over
   as BMP with alpha, frame-exact also after a jump. HDR clips still go through
   extractStills. Claude's frame checks (mcp/frames.ts) use the same server.
+- Playback is limited by the graphics chip, not by React. Chrome paints a
+  tilted sheet at the full screen density for the size it is laid out at, so
+  `liveSheet` lays it out at the size shown while playing or scrubbing. The
+  Playback menu (pace.ts) draws the whole picture at half or quarter size when
+  Auto sees frames missing. Paused (Viewer.tsx, SETTLE) all of it is at full
+  quality. Measure in the Electron app: it is slower than Chrome here.
 - Node 26: spawnSync with a large input and output froze about 1 time in 160.
   Use spawn for picture data.
 
 Milestone 2 (P1) is complete. Then, in PRD order:
 1. Resolve-ready export polish and Gate 1 (kp finishes a 15 s overlay by hand).
 2. Mask path and gradient handles in the viewer; local font list.
-3. Frame cache for half-res playback if live SVG playback is too slow on the
-   M1 with 30 layers (measure first).
+3. Frame cache for playback: not needed so far. kp's heaviest comp plays at its
+   full frame rate with Playback on Auto (measured Dec 2026).
 
 
 ## Conventions

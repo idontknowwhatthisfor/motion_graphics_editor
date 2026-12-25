@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { Asset } from "../core/types";
+import type { Asset, Composition } from "../core/types";
 import type { MakeLayerOpts } from "../core/factory";
 import { newId } from "../core/id";
 import { compContains } from "../core/commands";
@@ -13,6 +13,7 @@ import { Timeline, toggleGraph } from "./Timeline";
 import { Viewer } from "./Viewer";
 import { native, toFile } from "./native";
 import { playAudio } from "./audio";
+import { Pace, rememberLevel, startLevel } from "./pace";
 
 const TOOLS: [Tool, string, string][] = [
   ["select", "V", "Select: move, scale, rotate"],
@@ -251,6 +252,21 @@ export function App() {
     let last = performance.now();
     let acc = getUI().time;
     let shown = acc;
+    let pace: Pace | null = null;
+    let paced = "";
+    /** Draw coarser when it cannot keep up (Auto), or as chosen. */
+    const adjust = (c: Composition, now: number) => {
+      const quality = getUI().playbackQuality;
+      const key = `${c.id} ${c.fps} ${quality}`;
+      if (key !== paced) {
+        paced = key;
+        pace = new Pace(c.fps, startLevel(quality, c.id, now));
+      }
+      const level = quality === "auto" ? pace!.frame(now) : pace!.level;
+      if (level === getUI().playbackLevel) return {};
+      rememberLevel(c.id, quality === "auto" ? level : 1, now);
+      return { playbackLevel: level };
+    };
     const tick = (now: number) => {
       const c = activeComp();
       // The playhead was moved during playback: continue from there.
@@ -267,7 +283,7 @@ export function App() {
         stopAudio = playAudio(editor.project, c, 0);
       }
       const frameTime = Math.floor(acc * c.fps) / c.fps; // frame-accurate, like export
-      if (frameTime !== getUI().time) setUI({ time: frameTime });
+      if (frameTime !== getUI().time) setUI({ time: frameTime, ...adjust(c, now) });
       shown = frameTime;
       raf = requestAnimationFrame(tick);
     };

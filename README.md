@@ -62,6 +62,9 @@ DaVinci Resolve over a coloured clip and check the edges.
   around the anchor point, which the anchor tool (Y) moves without moving the
   layer. Moving and scaling snap to the frame and other layers; hold Alt to
   skip snapping.
+- Playback (next to the play button) is the resolution while playing, like
+  Resolve's timeline resolution. Auto lowers it only when the Mac cannot keep
+  up. Paused, and in exports, the picture is always at full quality.
 - Tools: V select/move, Y anchor point, P pen, R rectangle, E ellipse, T text. Space plays,
   arrows step frames, M adds a marker, Cmd+Shift+D splits, Cmd+D duplicates,
   Cmd+Z / Cmd+Shift+Z undo/redo, Cmd+S saves a version, Cmd+K comp settings,

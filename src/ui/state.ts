@@ -3,6 +3,7 @@ import { Editor, type DispatchOptions } from "../core/editor";
 import type { Command } from "../core/commands";
 import { lowerThirdProject } from "../core/samples";
 import type { Composition, Layer, Project } from "../core/types";
+import { LEVELS, type PlaybackQuality } from "./pace";
 
 // ---------- the editor (project + history) ----------
 export const editor = new Editor(lowerThirdProject());
@@ -32,6 +33,9 @@ export interface KeySel {
 export interface UIState {
   time: number;
   playing: boolean;
+  /** Chosen in the timeline, and the share of the full resolution it plays at right now (see pace.ts). */
+  playbackQuality: PlaybackQuality;
+  playbackLevel: number;
   selection: string[];
   keys: KeySel[];
   tool: Tool;
@@ -58,9 +62,20 @@ export interface UIState {
   exportRequest: { format: string; fps?: number; width?: number } | null;
 }
 
+function savedQuality(): PlaybackQuality {
+  try {
+    const q = localStorage.getItem("mge:playback");
+    return q && q in LEVELS ? (q as PlaybackQuality) : "auto";
+  } catch {
+    return "auto"; // private mode, or not in a browser
+  }
+}
+
 let ui: UIState = {
   time: 1.5,
   playing: false,
+  playbackQuality: savedQuality(),
+  playbackLevel: 1,
   selection: [],
   keys: [],
   tool: "select",

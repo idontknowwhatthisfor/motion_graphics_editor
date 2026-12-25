@@ -31,11 +31,17 @@ interface Ctx {
   scene: ResolvedScene;
   /** Set for exports; see flatSheet. */
   view?: View;
+  /** Set for previews: size on the page of one pixel of the comp being drawn (CSS px). */
+  shown?: number;
 }
 
 export interface RenderOptions {
   /** For an export, drawn on a canvas: exported pixels per comp pixel (see flatSheet). */
   density?: number;
+  /** For a preview: how large it is shown, in CSS pixels per comp pixel (see liveSheet). */
+  shown?: number;
+  /** Lay the picture out at this many CSS pixels per comp pixel instead of one. */
+  size?: number;
 }
 
 /** What the exported frame shows of the comp being drawn. */
@@ -50,6 +56,7 @@ interface View {
   density: number;
 }
 const scaleOf = (m: Mat) => Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2]));
+const shownIn = (ctx: Ctx, L: ResolvedLayer) => ctx.shown && ctx.shown * scaleOf(L.matrix);
 /** The view from inside a layer. */
 function inside(view: View | undefined, L: ResolvedLayer): View | undefined {
   return view && { ...view, toFrame: multiply(view.toFrame, L.matrix), reach: view.reach + spreadOf(L.effects) * scaleOf(view.toFrame) };
@@ -309,6 +316,26 @@ function flatSheet(part: SheetPart, W: number, H: number, pv: ResolvedPerspectiv
 }
 
 /**
+ * A tilted sheet on the page. Chrome paints one at the screen's full density
+ * for the size it is laid out at, however small it is shown: on a Retina screen
+ * four times the pixels needed, and playback dropped from 30 to 10 fps. So it is
+ * laid out about as large as it is shown and scaled back up inside the tilt.
+ */
+function liveSheet(W: number, H: number, pv: ResolvedPerspective, shown: number | undefined, body: VNode[]): VNode {
+  const tilt = `perspective(${num(pv.distance)}px) rotateX(${num(pv.tiltX)}deg) rotateY(${num(pv.tiltY)}deg)`;
+  const [ox, oy] = pv.origin.map(num);
+  const f = shown ? Math.min(1, Math.max(0.125, fineness(shown))) : 1;
+  if (f === 1)
+    return h("div", "d", { style: `width:${W}px;height:${H}px;transform-origin:${ox}px ${oy}px;transform:${tilt}` }, [
+      h("svg", "s", { width: W, height: H, style: "display:block;overflow:visible" }, body),
+    ]);
+  const [w, h2] = [num(W * f), num(H * f)];
+  return h("div", "d", { style: `width:${w}px;height:${h2}px;transform-origin:0 0;transform:translate(${ox}px,${oy}px) ${tilt} translate(${-ox}px,${-oy}px) scale(${num(1 / f)})` }, [
+    h("svg", "s", { width: w, height: h2, viewBox: `0 0 ${W} ${H}`, style: "display:block;overflow:visible" }, body),
+  ]);
+}
+
+/**
  * Depth of field of a tilted sheet. For a plane turned around a horizontal
  * axis the lens blur grows linearly with the screen distance from the focus
  * line, so it is built from a few blur levels cross-faded by soft horizontal
@@ -407,24 +434,18 @@ function layerContent(ctx: Ctx, L: ResolvedLayer): VNode[] {
         const pv = c.perspective;
         const at = { x: 0, y: 0, width: c.width, height: c.height, style: "overflow:visible" };
         const lens = lensBlur(ctx, safe(L.id), L.matrix, c.height, pv);
-        const nested: Ctx = { ...ctx, scene: c.scene };
+        const nested: Ctx = { ...ctx, scene: c.scene, shown: shownIn(ctx, L) };
         const view = inside(ctx.view, L);
         const part = view && sheetPart(ctx, view, c.scene, pv);
         if (part === null) return [];
         // What is nested in the sheet is seen through the part of it that is drawn.
         if (part) nested.view = { width: part.width, height: part.height, toFrame: [1, 0, 0, 1, -part.x, -part.y], reach: 0, density: part.density };
         const body = sceneBody(nested, c.scene, true);
-        const o = `${num(pv.origin[0])}px ${num(pv.origin[1])}px`;
-        const tilt = `perspective(${num(pv.distance)}px) rotateX(${num(pv.tiltX)}deg) rotateY(${num(pv.tiltY)}deg)`;
-        const sheet = part
-          ? flatSheet(part, c.width, c.height, pv, body)
-          : h("div", "d", { style: `width:${c.width}px;height:${c.height}px;transform-origin:${o};transform:${tilt}` }, [
-              h("svg", "s", { width: c.width, height: c.height, style: "display:block;overflow:visible" }, body),
-            ]);
+        const sheet = part ? flatSheet(part, c.width, c.height, pv, body) : liveSheet(c.width, c.height, pv, nested.shown, body);
         return [h("g", "lens", { filter: lens }, [h("foreignObject", "tilt", at, [sheet])])];
       }
       const clip = define(ctx, "clipPath", `clip_${safe(L.id)}`, {}, [h("rect", "r", { x: 0, y: 0, width: c.width, height: c.height })]);
-      const inner: Ctx = { ...ctx, scene: c.scene, view: inside(ctx.view, L) };
+      const inner: Ctx = { ...ctx, scene: c.scene, view: inside(ctx.view, L), shown: shownIn(ctx, L) };
       return [h("g", "nest", { "clip-path": clip }, sceneBody(inner, c.scene, true))];
     }
   }
@@ -575,8 +596,8 @@ function sceneBody(ctx: Ctx, scene: ResolvedScene, nested: boolean): VNode[] {
   return body;
 }
 
-export function sceneToVNodes(scene: ResolvedScene, measure: MeasureText, { density }: RenderOptions = {}): { defs: VNode[]; body: VNode[] } {
-  const ctx: Ctx = { defs: [], measure, scene, view: density ? { width: scene.width, height: scene.height, toFrame: IDENTITY, reach: 0, density } : undefined };
+export function sceneToVNodes(scene: ResolvedScene, measure: MeasureText, { density, shown }: RenderOptions = {}): { defs: VNode[]; body: VNode[] } {
+  const ctx: Ctx = { defs: [], measure, scene, shown, view: density ? { width: scene.width, height: scene.height, toFrame: IDENTITY, reach: 0, density } : undefined };
   const body = sceneBody(ctx, scene, false);
   return { defs: ctx.defs, body };
 }
@@ -610,11 +631,13 @@ export class SvgRenderer {
   render(scene: ResolvedScene): boolean {
     const { width, height } = scene;
     const before = domChanges();
-    const resized = this.svg.getAttribute("viewBox") !== `0 0 ${width} ${height}`;
-    if (resized) {
-      this.svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
-      this.svg.setAttribute("width", String(width));
-      this.svg.setAttribute("height", String(height));
+    const size = this.options.size ?? 1;
+    const frame = { viewBox: `0 0 ${width} ${height}`, width: String(width * size), height: String(height * size) };
+    let resized = false;
+    for (const [k, v] of Object.entries(frame)) {
+      if (this.svg.getAttribute(k) === v) continue;
+      this.svg.setAttribute(k, v);
+      resized = true;
     }
     const { defs, body } = sceneToVNodes(scene, this.measure, this.options);
     patchChildren(this.defs, defs);

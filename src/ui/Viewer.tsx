@@ -13,6 +13,8 @@ const PAD = 40;
 /** How close (screen px) a drag must come to snap, and how far it must go to count as a drag. */
 const SNAP = 6;
 const DRAG_START = 3;
+/** The picture stands still after this long without a change (ms). */
+const SETTLE = 150;
 
 // The viewer's box, handles and snapping must sit where the layer is drawn, formulas included.
 // (Outside rendering, valueAt and worldMatrix leave expressions out.)
@@ -36,12 +38,16 @@ export function Viewer() {
   const tool = useUI((s) => s.tool);
   const previewBefore = useUI((s) => s.previewBefore);
   const showReference = useUI((s) => s.showReference);
+  const playing = useUI((s) => s.playing);
+  /** Share of the full resolution to draw at (see pace.ts). */
+  const level = useUI((s) => (s.playing ? s.playbackLevel : 1));
   const wrapRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const rendererRef = useRef<SvgRenderer | null>(null);
   const [size, setSize] = useState({ w: 800, h: 450 });
   const [, force] = useState(0);
   const comp = activeComp(project);
+  const scale = Math.min((size.w - PAD * 2) / comp.width, (size.h - PAD * 2) / comp.height);
 
   useLayoutEffect(() => {
     const el = wrapRef.current!;
@@ -49,21 +55,29 @@ export function Viewer() {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  useEffect(() => {
+  useLayoutEffect(() => {
     rendererRef.current = new SvgRenderer(stageRef.current!);
     return () => rendererRef.current?.destroy();
   }, []);
 
   const shown = useMemo(() => (previewBefore ? editor.projectBefore(previewBefore) : project), [project, previewBefore]);
-  useEffect(() => {
+  // Before the browser paints: at a lower level the stage below changes size together with the picture.
+  useLayoutEffect(() => {
     const r = rendererRef.current;
     if (!r) return;
-    const c = activeComp(shown);
-    r.render(evaluateComposition(shown, c, time, { includeReference: showReference, assetUrl }));
+    const scene = evaluateComposition(shown, activeComp(shown), time, { includeReference: showReference, assetUrl });
+    const draw = (quick: boolean) => {
+      r.options = level < 1 ? { shown: scale * level, size: scale * level } : quick ? { shown: scale } : {};
+      r.render(scene);
+    };
+    draw(true);
     force((n) => n + 1); // overlay needs fresh bboxes
-  }, [shown, time, showReference]);
+    if (playing) return;
+    // Quick while playing, scrubbing and dragging; at its finest once it stands still.
+    const settled = setTimeout(() => draw(false), SETTLE);
+    return () => clearTimeout(settled);
+  }, [shown, time, showReference, scale, playing, level]);
 
-  const scale = Math.min((size.w - PAD * 2) / comp.width, (size.h - PAD * 2) / comp.height);
   const ox = (size.w - comp.width * scale) / 2;
   const oy = (size.h - comp.height * scale) / 2;
   const toComp = (e: { clientX: number; clientY: number }): Vec2 => {
@@ -528,7 +542,12 @@ export function Viewer() {
       data-testid="viewer"
     >
       <div className="stage-frame" style={{ left: ox, top: oy, width: comp.width * scale, height: comp.height * scale }}>
-        <div ref={stageRef} className="stage" style={{ width: comp.width, height: comp.height, transform: `scale(${scale})` }} />
+        <div
+          ref={stageRef}
+          className="stage"
+          // Coarser: laid out smaller and scaled up. will-change keeps Chrome from painting it finer again.
+          style={level < 1 ? { width: comp.width * scale * level, height: comp.height * scale * level, transform: `scale(${1 / level})`, willChange: "transform" } : { width: comp.width, height: comp.height, transform: `scale(${scale})` }}
+        />
       </div>
       <svg className="overlay" width={size.w} height={size.h}>
         <g transform={`translate(${ox} ${oy}) scale(${scale})`} style={{ vectorEffect: "non-scaling-stroke" } as React.CSSProperties}>
@@ -538,7 +557,7 @@ export function Viewer() {
       </svg>
       {previewBefore && <div className="viewer-badge">Showing BEFORE Claude's change set</div>}
       <div className="viewer-info">
-        {comp.width}×{comp.height} · {comp.fps} fps · {Math.round(scale * 100)}%{tool === "pen" && " · Pen: click to add points, drag for curves, click the first point to close, Enter to finish"}
+        {comp.width}×{comp.height} · {comp.fps} fps · {Math.round(scale * 100)}%{level < 1 && ` · playing at ${level === 0.5 ? "half" : "quarter"} resolution`}{tool === "pen" && " · Pen: click to add points, drag for curves, click the first point to close, Enter to finish"}
         {tool === "anchor" && " · Anchor: select a layer, then drag its anchor point"}
         {readout && ` · ${readout}`}
       </div>

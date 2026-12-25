@@ -108,7 +108,6 @@ function CompForm({ isNew }: { isNew: boolean }) {
   const [mode, setMode] = useState<"scaleToFit" | "keepLayout">("scaleToFit");
   const close = () => setUI({ dialog: null });
   const resized = !isNew && (w !== comp.width || h !== comp.height);
-  const cacheMB = Math.round((w * h * fps * dur) / 1024 / 1024); // half-res RGBA frames = w*h bytes each
   const apply = () => {
     if (isNew) {
       const r = run({ type: "comp.create", comp: { name, width: w, height: h, fps, duration: dur, background: transparent ? null : bg } });
@@ -150,7 +149,6 @@ function CompForm({ isNew }: { isNew: boolean }) {
           </label>
         )}
         {!isNew && fps !== comp.fps && <div className="small muted">Keyframes keep their timing in seconds.</div>}
-        {cacheMB > 1024 && <div className="small warn">A half-resolution frame cache for this comp would need about {cacheMB} MB, over the 1 GB cap; playback will cache only part of it.</div>}
       </div>
       <div className="modal-foot">
         <button onClick={close}>Cancel</button>

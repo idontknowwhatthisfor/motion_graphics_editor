@@ -68,6 +68,23 @@ await page.locator(".tl-row.prop .pname", { hasText: "Opacity" }).first().click(
 check(await page.locator("[data-testid=graph-editor] .g-curve").isVisible(), "graph editor shows the opacity curve");
 await page.screenshot({ path: join(out, "02-graph.png") });
 
+// Playback quality: the picture is laid out smaller while playing, in the same place, and is at full size again when paused.
+const stageBox = async () => {
+  const [stage, frame] = await Promise.all([".stage", ".stage-frame"].map((s) => page.locator(s).boundingBox()));
+  const width = await page.locator(".stage > svg").getAttribute("width");
+  return { width: Number(width), fits: Math.abs(stage!.width - frame!.width) < 1.5 && Math.abs(stage!.height - frame!.height) < 1.5 && Math.abs(stage!.x - frame!.x) < 1.5 };
+};
+const still = await stageBox();
+await page.locator("[data-testid=playback-quality]").selectOption("half");
+await page.locator(".tl-toolbar button", { hasText: "▶" }).filter({ hasNotText: "|" }).click();
+await page.waitForFunction(() => document.querySelector(".viewer-info")!.textContent!.includes("playing at half resolution"));
+const half = await stageBox();
+await page.locator(".tl-toolbar button", { hasText: "❚❚" }).click();
+await page.waitForFunction(() => !document.querySelector(".viewer-info")!.textContent!.includes("resolution"));
+const paused = await stageBox();
+check(still.width === 1920 && still.fits && half.width < 960 && half.fits && paused.width === 1920 && paused.fits, `plays at half resolution in the same place (${still.width} px wide, ${Math.round(half.width)} while playing, then ${paused.width})`);
+await page.locator("[data-testid=playback-quality]").selectOption("auto");
+
 // draw a rectangle with the rectangle tool
 const before = await page.locator(".tl-row.layer").count();
 await page.keyboard.press("r");
