@@ -547,10 +547,19 @@ await tab.waitForSelector(".tl-row.layer");
 await addNull(page);
 await save(page);
 await addNull(tab);
+await addNull(tab);
 await save(tab);
+// Slow to load: an edit made before the other version is there would be lost, so the question has to stay up.
+await tab.route("**/api/project?name=*", async (r) => {
+  if (r.request().method() === "GET") await new Promise((ok) => setTimeout(ok, 700));
+  await r.continue();
+});
 await dialog.locator("button", { hasText: "Use the other version" }).click();
+await tab.waitForTimeout(300);
+const stillAsking = (await dialog.count()) === 1;
 await dialog.waitFor({ state: "detached" });
-check((await tab.locator(".tl-row.layer").count()) === base + 4 && inFile(cafeFile) === base + 4, "Use the other version loads it");
+await tab.unroute("**/api/project?name=*");
+check(stillAsking && (await tab.locator(".tl-row.layer").count()) === base + 4 && inFile(cafeFile) === base + 4, "Use the other version loads it, and the question stays until it is there");
 const versionsBefore = readdirSync(join(cafe, "versions")).length;
 await addNull(tab);
 await save(tab);

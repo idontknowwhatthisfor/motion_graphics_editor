@@ -13,8 +13,10 @@ export function ConflictDialog() {
     setBusy(false);
   };
   const discard = async () => {
+    // The question stays up until the other version is here: an edit made before that would be lost.
+    if (kind === "changed" && (await openProject(name))) return;
     setUI({ saveState: "saved" });
-    if (kind === "gone" || !(await openProject(name))) await goHome();
+    await goHome();
   };
   return (
     <div className="modal-bg">
