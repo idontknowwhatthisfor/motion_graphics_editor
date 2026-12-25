@@ -230,9 +230,9 @@ removes). The renderer draws it as foreignObject > div with a CSS 3D transform
 frame. Measured: no change in export time.
 Lens blur: `perspective.dof {fStop, focus, sharpZone}` (renderer `lensBlur`):
 one SVG filter, blur levels cross-faded by horizontal bands, following tiltX
-only. Chrome re-runs a filter input for every use, so the 8-tap aperture disc
-is the cost (Part 1 of bem-recovered, 36 frames at 1080p: 18 s -> 27 s; 16 taps
-was 45 s); plain Gaussian levels are nearly free.
+only. Chrome re-runs a filter input for every use, so the aperture's 8 taps are
+taken from the sharp picture and blurred once at the end: the same picture
+(within 5 levels) without blurring 8 times, which was 84% of a frame's time.
 
 Viewer handles (Dec 2026, kp asked; tests/handles.test.ts): with one layer
 selected the select tool draws scale handles and a rotate knob around the

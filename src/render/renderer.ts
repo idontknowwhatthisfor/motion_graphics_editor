@@ -218,8 +218,9 @@ function shapeContent(ctx: Ctx, L: ResolvedLayer): VNode[] {
 /** Blur radius in px per unit of (depth difference / distance), times the f-number. */
 const LENS = 300;
 /**
- * The round aperture: eight taps on a ring, filled in by a small blur. Chrome
- * repeats the blur for every tap, so each one costs export time (measured).
+ * The round aperture: eight taps on a ring, filled in by a small blur. The blur
+ * comes last, once for all of them: blurring every tap gives the same picture,
+ * but Chrome then really blurs eight times (most of a frame's time, measured).
  */
 const APERTURE = Array.from({ length: 8 }, (_, i) => [0.62 * Math.cos((i * Math.PI) / 4), 0.62 * Math.sin((i * Math.PI) / 4)] as const);
 
@@ -261,12 +262,11 @@ function lensBlur(ctx: Ctx, key: string, m: Mat, H: number, pv: ResolvedPerspect
   const disc = (r: number): string => {
     // Under a few px, or in the weaker levels, the shape of the aperture does not show.
     if (r < 5 || r < maxR / 2) return add("feGaussianBlur", { in: "SourceGraphic", stdDeviation: num(r / 2) });
-    const soft = add("feGaussianBlur", { in: "SourceGraphic", stdDeviation: num(r * 0.24) });
-    let taps = APERTURE.map(([x, y]) => add("feOffset", { in: soft, dx: num(x * r), dy: num(y * r) }));
+    let taps = APERTURE.map(([x, y]) => add("feOffset", { in: "SourceGraphic", dx: num(x * r), dy: num(y * r) }));
     // Averaged in pairs, so 8-bit rounding does not add up to banding.
     while (taps.length > 1)
       taps = taps.filter((_, i) => i % 2 === 0).map((p, i) => add("feComposite", { in: p, in2: taps[2 * i + 1], operator: "arithmetic", k1: 0, k2: 0.5, k3: 0.5, k4: 0 }));
-    return taps[0];
+    return add("feGaussianBlur", { in: taps[0], stdDeviation: num(r * 0.24) });
   };
   let cur = "SourceGraphic";
   let from = 0;
