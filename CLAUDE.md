@@ -329,7 +329,7 @@ Measured on kp's Mac, 1080p ProRes 4444:
   moved to renders/ when finished.
 - clips.ts: video layers are decoded by FFmpeg while exporting and handed over
   as BMP with alpha, frame-exact also after a jump. HDR clips still go through
-  extractStills.
+  extractStills. Claude's frame checks (mcp/frames.ts) use the same server.
 - Node 26: spawnSync with a large input and output froze about 1 time in 160.
   Use spawn for picture data.
 

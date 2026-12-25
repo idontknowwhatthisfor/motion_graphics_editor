@@ -6,9 +6,10 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { Browser } from "playwright";
-import { launchBrowser, openComposition, ROOT, seekAndShoot, writeHyperFramesProject } from "../scripts/lib/node-export";
-import type { Project } from "../src/core/types";
+import type { Browser, Page } from "playwright";
+import type { FrameServer } from "../scripts/lib/frame-server";
+import { launchBrowser, openComposition, ROOT, seekAndShoot, serveComposition } from "../scripts/lib/node-export";
+import type { Composition, Project } from "../src/core/types";
 
 /**
  * One render at a time. Renders used to share one output folder, so calls made
@@ -43,6 +44,23 @@ async function getBrowser() {
   return browser;
 }
 
+/** Run `fn` on a page showing the composition, in the warm Chrome, and clean up after it. */
+async function withPage<T>(project: Project, projectDir: string, comp: Composition, scale: number, fn: (page: Page, b: Browser) => Promise<T>): Promise<T> {
+  const dir = workDir();
+  let server: FrameServer | null = null;
+  let page: Page | null = null;
+  try {
+    server = await serveComposition(project, projectDir, dir, comp.id, comp.fps);
+    const b = await getBrowser();
+    page = await openComposition(b, server.page, comp.width, comp.height, scale);
+    return await fn(page, b);
+  } finally {
+    await page?.context().close();
+    server?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 export type FrameBackground = "checker" | "transparent" | string;
 
 /** Render frames at the given times. Returns PNG buffers. */
@@ -52,14 +70,7 @@ export function renderFrames(project: Project, projectDir: string, compId: strin
 async function renderFramesNow(project: Project, projectDir: string, compId: string, times: number[], scale: number, background: FrameBackground): Promise<Buffer[]> {
   const comp = project.compositions.find((c) => c.id === compId);
   if (!comp) throw new Error(`Composition not found: ${compId}`);
-  const dir = workDir();
-  writeHyperFramesProject(project, projectDir, dir, comp.id, { fps: comp.fps });
-  const b = await getBrowser();
-  const page = await openComposition(b, dir, comp.width, comp.height, scale).catch((e) => {
-    rmSync(dir, { recursive: true, force: true });
-    throw e;
-  });
-  try {
+  return withPage(project, projectDir, comp, scale, async (page) => {
     if (background !== "transparent") {
       const css =
         background === "checker"
@@ -70,10 +81,7 @@ async function renderFramesNow(project: Project, projectDir: string, compId: str
     const out: Buffer[] = [];
     for (const t of times) out.push(await seekAndShoot(page, Math.max(0, Math.min(comp.duration - 1 / comp.fps, t))));
     return out;
-  } finally {
-    await page.context().close();
-    rmSync(dir, { recursive: true, force: true });
-  }
+  });
 }
 
 export interface LayerMeasure {
@@ -91,59 +99,49 @@ export function measureLayers(project: Project, projectDir: string, compId: stri
   return serial(async () => {
     const comp = project.compositions.find((c) => c.id === compId);
     if (!comp) throw new Error(`Composition not found: ${compId}`);
-    const dir = workDir();
-    try {
-      writeHyperFramesProject(project, projectDir, dir, comp.id, { fps: comp.fps });
-      const b = await getBrowser();
-      const page = await openComposition(b, dir, comp.width, comp.height, 1);
-      try {
-        // tsx compiles named helpers to __name(...) calls, which the page does not define.
-        await page.evaluate("globalThis.__name ??= (f) => f");
-        await page.evaluate((t) => (window as unknown as { __mgeSeek: (t: number) => void }).__mgeSeek(t), Math.max(0, Math.min(comp.duration - 1 / comp.fps, time)));
-        const texts = Object.fromEntries(
-          comp.layers
-            .filter((l) => layerIds.includes(l.id) && l.type === "text")
-            .map((l) => {
-              const s = (l as Extract<typeof l, { type: "text" }>).style;
-              const size = typeof s.size.value === "number" ? s.size.value : 96;
-              return [l.id, { text: (l as { text: string }).text, family: s.family, weight: s.weight, italic: s.italic, size, tracking: s.tracking.value, lineHeight: s.lineHeight }];
-            }),
-        );
-        const boxes = await page.evaluate(
-          ({ ids, texts }) => {
-            const root = document.getElementById("root")!.getBoundingClientRect();
-            const r = (n: number) => Math.round(n * 10) / 10;
-            const ctx = document.createElement("canvas").getContext("2d")!;
-            return ids.map((id) => {
-              const el = document.querySelector(`[data-content="${CSS.escape(id)}"]`) as SVGGraphicsElement | null;
-              let bounds = null;
-              let localBounds = null;
-              if (el) {
-                const c = el.getBoundingClientRect();
-                if (c.width > 0 || c.height > 0) bounds = { x: r(c.left - root.left), y: r(c.top - root.top), width: r(c.width), height: r(c.height) };
-                const bb = el.getBBox();
-                if (bb.width > 0 || bb.height > 0) localBounds = { x: r(bb.x), y: r(bb.y), width: r(bb.width), height: r(bb.height) };
-              }
-              const t = texts[id];
-              if (!t) return { layerId: id, bounds, localBounds };
-              ctx.font = `${t.italic ? "italic " : ""}${t.weight} ${t.size}px ${t.family}, sans-serif`;
-              const lines = t.text.split("\n").map((ln) => {
-                const chars = Array.from(ln).length;
-                return { text: ln, width: r(ctx.measureText(ln).width + Math.max(0, chars - 1) * t.tracking) };
-              });
-              return { layerId: id, bounds, localBounds, text: { lines, width: Math.max(0, ...lines.map((l) => l.width)), height: r(lines.length * t.size * t.lineHeight) } };
+    return withPage(project, projectDir, comp, 1, async (page, b) => {
+      // tsx compiles named helpers to __name(...) calls, which the page does not define.
+      await page.evaluate("globalThis.__name ??= (f) => f");
+      await page.evaluate((t) => (window as unknown as { __mgeSeek: (t: number) => void }).__mgeSeek(t), Math.max(0, Math.min(comp.duration - 1 / comp.fps, time)));
+      const texts = Object.fromEntries(
+        comp.layers
+          .filter((l) => layerIds.includes(l.id) && l.type === "text")
+          .map((l) => {
+            const s = (l as Extract<typeof l, { type: "text" }>).style;
+            const size = typeof s.size.value === "number" ? s.size.value : 96;
+            return [l.id, { text: (l as { text: string }).text, family: s.family, weight: s.weight, italic: s.italic, size, tracking: s.tracking.value, lineHeight: s.lineHeight }];
+          }),
+      );
+      const boxes = await page.evaluate(
+        ({ ids, texts }) => {
+          const root = document.getElementById("root")!.getBoundingClientRect();
+          const r = (n: number) => Math.round(n * 10) / 10;
+          const ctx = document.createElement("canvas").getContext("2d")!;
+          return ids.map((id) => {
+            const el = document.querySelector(`[data-content="${CSS.escape(id)}"]`) as SVGGraphicsElement | null;
+            let bounds = null;
+            let localBounds = null;
+            if (el) {
+              const c = el.getBoundingClientRect();
+              if (c.width > 0 || c.height > 0) bounds = { x: r(c.left - root.left), y: r(c.top - root.top), width: r(c.width), height: r(c.height) };
+              const bb = el.getBBox();
+              if (bb.width > 0 || bb.height > 0) localBounds = { x: r(bb.x), y: r(bb.y), width: r(bb.width), height: r(bb.height) };
+            }
+            const t = texts[id];
+            if (!t) return { layerId: id, bounds, localBounds };
+            ctx.font = `${t.italic ? "italic " : ""}${t.weight} ${t.size}px ${t.family}, sans-serif`;
+            const lines = t.text.split("\n").map((ln) => {
+              const chars = Array.from(ln).length;
+              return { text: ln, width: r(ctx.measureText(ln).width + Math.max(0, chars - 1) * t.tracking) };
             });
-          },
-          { ids: layerIds, texts },
-        );
-        const fonts = await checkFontsIn(b, [...new Set(Object.values(texts).map((t) => t.family))]);
-        return boxes.map((x) => (x.text ? { ...x, text: { ...x.text, font: fonts.find((f) => f.family === texts[x.layerId].family)! } } : x)) as LayerMeasure[];
-      } finally {
-        await page.context().close();
-      }
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+            return { layerId: id, bounds, localBounds, text: { lines, width: Math.max(0, ...lines.map((l) => l.width)), height: r(lines.length * t.size * t.lineHeight) } };
+          });
+        },
+        { ids: layerIds, texts },
+      );
+      const fonts = await checkFontsIn(b, [...new Set(Object.values(texts).map((t) => t.family))]);
+      return boxes.map((x) => (x.text ? { ...x, text: { ...x.text, font: fonts.find((f) => f.family === texts[x.layerId].family)! } } : x)) as LayerMeasure[];
+    });
   });
 }
 
