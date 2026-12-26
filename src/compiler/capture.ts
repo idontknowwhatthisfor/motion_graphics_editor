@@ -43,17 +43,87 @@ const AHEAD = 3;
 /** While nothing changes, tell the exporter how far we are this often (ms). */
 const NEWS = 100;
 /**
- * Clean up after this many frames sent. Chrome keeps a copy of each until it
- * does, and left alone it let them pile up to 2 GB.
+ * Clean up after sending this many bytes, a dozen frames at 1080p. Chrome keeps
+ * a copy of them until it does, and left alone it let them pile up to 2 GB.
  */
-const CLEAN_UP = 12;
+const CLEAN_UP = 100e6;
 /** Only there because the exporter starts Chrome with --expose-gc. */
 const cleanUp = (window as unknown as { gc?: () => void }).gc;
 
 /** Chrome's API for drawing page content on a canvas; not in TypeScript's DOM types yet. */
 type DrawableCanvas = HTMLCanvasElement & { onpaint: (() => void) | null; requestPaint(): void };
 type DrawContext = CanvasRenderingContext2D & { drawElementImage(el: Element, x: number, y: number, width: number, height: number): void };
+
+/** Copies what is on the canvas now into `frame`, as RGBA with straight alpha. The canvas can be drawn over at once. */
+type ReadCanvas = (frame: Uint8Array) => Promise<void>;
+
+/** The parts of WebGPU used below; not in TypeScript's DOM types yet. */
+interface GpuBuffer {
+  mapAsync(mode: number): Promise<void>;
+  getMappedRange(): ArrayBuffer;
+  unmap(): void;
+}
+interface GpuDevice {
+  limits: { maxTextureDimension2D: number };
+  queue: { copyExternalImageToTexture(from: object, to: object, size: number[]): void; submit(commands: unknown[]): void };
+  createTexture(options: object): object;
+  createBuffer(options: object): GpuBuffer;
+  createCommandEncoder(): { copyTextureToBuffer(from: object, to: object, size: number[]): void; finish(): unknown };
+  pushErrorScope(filter: "validation"): void;
+  popErrorScope(): Promise<object | null>;
+  addEventListener(type: "uncapturederror", listener: (e: { error: { message: string } }) => void): void;
+}
+type Gpu = { requestAdapter(): Promise<{ requestDevice(): Promise<GpuDevice> } | null> };
+/** GPUTextureUsage.COPY_SRC, COPY_DST and RENDER_ATTACHMENT; GPUBufferUsage.MAP_READ and COPY_DST; GPUMapMode.READ. */
+const [TEXTURE_USE, BUFFER_USE, READ] = [0x01 | 0x02 | 0x10, 0x01 | 0x08, 0x01];
+
+/**
+ * Through WebGPU, the graphics chip copies a frame while the page draws the
+ * next one. Null when that does not work here.
+ */
+async function readWithGpu(canvas: HTMLCanvasElement, fail: (e: Error) => void): Promise<ReadCanvas | null> {
+  const { width, height } = canvas;
+  const device = await (await (navigator as unknown as { gpu?: Gpu }).gpu?.requestAdapter())?.requestDevice();
+  if (!device || Math.max(width, height) > device.limits.maxTextureDimension2D) return null;
+  const size = [width, height];
+  const texture = device.createTexture({ size, format: "rgba8unorm", usage: TEXTURE_USE });
+  const row = width * 4;
+  const bytesPerRow = Math.ceil(row / 256) * 256; // rows have to start at a multiple of 256
+  const spare: GpuBuffer[] = [];
+  const read: ReadCanvas = async (frame) => {
+    const buffer = spare.pop() ?? device.createBuffer({ size: bytesPerRow * height, usage: BUFFER_USE });
+    device.queue.copyExternalImageToTexture({ source: canvas }, { texture, premultipliedAlpha: false }, size);
+    const commands = device.createCommandEncoder();
+    commands.copyTextureToBuffer({ texture }, { buffer, bytesPerRow }, size);
+    device.queue.submit([commands.finish()]);
+    await buffer.mapAsync(READ);
+    const pixels = new Uint8Array(buffer.getMappedRange());
+    if (bytesPerRow === row) frame.set(pixels);
+    else for (let y = 0; y < height; y++) frame.set(pixels.subarray(y * bytesPerRow, y * bytesPerRow + row), y * row);
+    buffer.unmap();
+    spare.push(buffer);
+  };
+  // WebGPU does not throw what it refuses to do, and the frames would come out empty. So try it once, and listen from then on.
+  device.pushErrorScope("validation");
+  await read(new Uint8Array(row * height));
+  if (await device.popErrorScope()) return null;
+  device.addEventListener("uncapturederror", (e) => fail(new Error(e.error.message)));
+  return read;
+}
+
 const RGBA = { format: "RGBA" } as VideoFrameCopyToOptions;
+/** Without WebGPU. The page stands still until the chip has drawn and copied the frame: 28 of 64 ms on kp's heaviest film. */
+const readWithVideoFrame =
+  (canvas: HTMLCanvasElement): ReadCanvas =>
+  async (frame) => {
+    const picture = new VideoFrame(canvas, { timestamp: 0 });
+    try {
+      if (picture.allocationSize(RGBA) !== frame.length) throw new Error(`the canvas is ${picture.codedWidth} x ${picture.codedHeight} instead of ${canvas.width} x ${canvas.height}`);
+      await picture.copyTo(frame, RGBA);
+    } finally {
+      picture.close();
+    }
+  };
 
 async function post(address: string, body: BodyInit): Promise<void> {
   const r = await fetch(address, { method: "POST", body });
@@ -129,7 +199,7 @@ async function captureFrames({ width, height, fps, total }: CaptureJob): Promise
   const spare: Uint8Array[] = [];
   let sent: Uint8Array | null = null; // the last frame the exporter got
   let changed = -1; // and its index
-  let posted = 0;
+  let uncleaned = 0; // bytes sent since the last cleanup
   let waiting = 0;
   let wake: (() => void) | undefined;
   const taken = () => {
@@ -154,9 +224,15 @@ async function captureFrames({ width, height, fps, total }: CaptureJob): Promise
     post(`frame?${new URLSearchParams(Object.entries(message).map(([k, v]) => [k, String(v)]))}`, frame.subarray(first * width * 4, end * width * 4)).then(taken, fail);
     sent = frame;
     changed = index;
-    if (++posted % CLEAN_UP === 0) cleanUp?.();
+    uncleaned += message.rows * width * 4;
+    if (uncleaned >= CLEAN_UP) {
+      uncleaned = 0;
+      cleanUp?.();
+    }
   };
 
+  canvas.getContext("2d"); // it cannot be read before it has one
+  const read = (await readWithGpu(canvas, fail).catch(() => null)) ?? readWithVideoFrame(canvas);
   await document.fonts.ready;
   player.seek(0);
   // Those of the first frame have been loading since the page opened.
@@ -181,12 +257,10 @@ async function captureFrames({ width, height, fps, total }: CaptureJob): Promise
     }
     await pictures();
     await Promise.race([draw(), failure]);
-    const picture = new VideoFrame(canvas, { timestamp: 0 });
-    if (picture.allocationSize(RGBA) !== bytes) throw new Error(`the canvas is ${picture.codedWidth} x ${picture.codedHeight} instead of ${width} x ${height}`);
     const frame = spare.pop() ?? new Uint8Array(bytes);
-    const read = picture.copyTo(frame, RGBA).finally(() => picture.close());
+    const copied = read(frame);
     waiting++;
-    order = Promise.all([order, read]).then(() => send(i, frame));
+    order = Promise.all([order, copied]).then(() => send(i, frame));
     order.catch(fail);
     while (waiting >= AHEAD) await Promise.race([new Promise<void>((r) => (wake = r)), failure]);
     news = performance.now();

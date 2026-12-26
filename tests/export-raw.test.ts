@@ -13,6 +13,7 @@ import { Editor, evaluateComposition, makeComposition, makeProject, type Project
 import { sceneBox } from "../src/render/bounds";
 import { sceneToVNodes } from "../src/render/renderer";
 import { pixelsOf } from "../scripts/lib/encoder";
+import { CaptureError } from "../scripts/lib/frame-server";
 import { exportDirect, launchBrowser, looksLike, openComposition, ROOT, seekAndShoot, serveComposition } from "../scripts/lib/node-export";
 
 const [W, H, FPS] = [480, 270, 10];
@@ -56,10 +57,12 @@ describe("raw frames from Chrome", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  /** Every frame as an export gets it. */
-  async function raw(project: Project, scale = 1, projectDir = dir): Promise<{ pixels: Buffer; same: boolean }[]> {
+  /** Every frame as an export gets it. `script` runs first on the page, to take something away from Chrome. */
+  async function raw(project: Project, scale = 1, script = ""): Promise<{ pixels: Buffer; same: boolean }[]> {
     const comp = project.compositions[0];
-    const server = await serveComposition(project, projectDir, mkdtempSync(join(dir, "raw-")), comp.id, comp.fps);
+    const out = mkdtempSync(join(dir, "raw-"));
+    const server = await serveComposition(project, dir, out, comp.id, comp.fps);
+    if (script) writeFileSync(join(out, "index.html"), readFileSync(join(out, "index.html"), "utf8").replace("<head>", () => `<head><script>${script}</script>`));
     try {
       const out: { pixels: Buffer; same: boolean }[] = [];
       const job = { width: Math.round(comp.width * scale), height: Math.round(comp.height * scale), fps: comp.fps, total: Math.round(comp.duration * comp.fps) };
@@ -70,9 +73,9 @@ describe("raw frames from Chrome", () => {
     }
   }
   /** The same frames as ordinary screenshots. */
-  async function shots(project: Project, frames: number[], scale = 1, projectDir = dir): Promise<Buffer[]> {
+  async function shots(project: Project, frames: number[], scale = 1): Promise<Buffer[]> {
     const comp = project.compositions[0];
-    const server = await serveComposition(project, projectDir, mkdtempSync(join(dir, "shot-")), comp.id, comp.fps);
+    const server = await serveComposition(project, dir, mkdtempSync(join(dir, "shot-")), comp.id, comp.fps);
     const page = await openComposition(browser, server.page, comp.width, comp.height, scale);
     try {
       const out: Buffer[] = [];
@@ -215,6 +218,31 @@ describe("raw frames from Chrome", () => {
     for (let row = 0; row < H; row++) drawn += pixels[(row * W + W / 2) * 4 + 3] / 255;
     expect(expected).toBeLessThan(thick * 0.7);
     expect(Math.abs(drawn - expected), `${drawn.toFixed(2)} px instead of ${expected.toFixed(2)}`).toBeLessThan(0.5);
+  }, 30_000);
+
+  it.skipIf(process.platform !== "darwin")("are the same read with WebGPU and without it", async () => {
+    const s = setup();
+    scenes["text with animators, and every effect"](s); // see-through shadows and glows
+    // WebGPU fills up rows of 480 pixels, and those of 960 are just right.
+    for (const scale of [1, 2]) {
+      const withGpu = await raw(s.ed.project, scale, "delete window.VideoFrame;");
+      const without = await raw(s.ed.project, scale, 'Object.defineProperty(navigator, "gpu", { value: undefined });');
+      expect(withGpu.map((f) => f.same)).toEqual(without.map((f) => f.same));
+      withGpu.forEach(({ pixels }, f) => expect(different(pixels, without[f].pixels, 1), `frame ${f} at ${scale}x`).toBe(0));
+    }
+  }, 30_000);
+
+  it.skipIf(process.platform !== "darwin")("never come out empty because WebGPU refused something", async () => {
+    const { ed, add, move } = setup();
+    move(add("solid", { color: "#ff0000", width: 40, height: 40 }), "transform.position", [0, 0], [400, 200]);
+    // Without the right to be drawn on, the texture stays empty, and nothing throws. The other way of reading takes over.
+    const refuse = "const make = GPUDevice.prototype.createTexture; GPUDevice.prototype.createTexture = function (o) { return make.call(this, { ...o, usage: 3 }); };";
+    const [good, frames] = [await raw(ed.project), await raw(ed.project, 1, refuse)];
+    frames.forEach(({ pixels }, f) => expect(different(pixels, good[f].pixels, 1), `frame ${f}`).toBe(0));
+    await expect(raw(ed.project, 1, `${refuse} delete window.VideoFrame;`)).rejects.toThrow(CaptureError); // it really was the other way
+    // Refused halfway, it stops, and the exporter takes screenshots.
+    const later = "let n = 0; const copy = GPUQueue.prototype.copyExternalImageToTexture; GPUQueue.prototype.copyExternalImageToTexture = function (from, to, size) { return copy.call(this, from, ++n > 3 ? { ...to, origin: [9999, 0] } : to, size); };";
+    await expect(raw(ed.project, 1, later)).rejects.toThrow(CaptureError);
   }, 30_000);
 
   it("show the right frame of a video layer, with its transparency", async () => {

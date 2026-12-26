@@ -304,8 +304,8 @@ Measured on kp's Mac, 1080p ProRes 4444:
 | playing bem-part1 / Main in the Mac app | 6 fps | 30 fps |
 
 - Raw frames: src/compiler/capture.ts runs in the page, draws it on a canvas
-  (`content="drawable"`, drawElementImage; Chrome 157+), reads it with
-  VideoFrame.copyTo and POSTs the changed rows to scripts/lib/frame-server.ts.
+  (`content="drawable"`, drawElementImage; Chrome 157+), copies it out (see
+  below) and POSTs the changed rows to scripts/lib/frame-server.ts.
   A frame that changes nothing is not drawn or sent: `SvgRenderer.render()`
   returns false when patching touched nothing (`domChanges()` in vdom.ts), so
   never change the drawing's DOM anywhere else.
@@ -339,6 +339,17 @@ Measured on kp's Mac, 1080p ProRes 4444:
   quality. Measure in the Electron app: it is slower than Chrome here.
 - Node 26: spawnSync with a large input and output froze about 1 time in 160.
   Use spawn for picture data.
+
+Overlapping copies (26 Dec 2026, kp asked for the bottleneck;
+tests/export-raw.test.ts). Measured like the table above, bem-part1 / Main
+exports in 37 s instead of 48.
+
+- capture.ts copies a frame out through WebGPU (`readWithGpu`) while the page
+  draws the next one. VideoFrame.copyTo stops the page until the graphics chip
+  is done; it is the fallback. WebGPU does not throw what it refuses, and an
+  export would come out empty, so it is tried once at the start and listened to
+  ("uncapturederror") from then on. Both ways give the same pixels within one
+  level.
 
 Milestone 2 (P1) is complete. Then, in PRD order:
 1. Resolve-ready export polish and Gate 1 (kp finishes a 15 s overlay by hand).
