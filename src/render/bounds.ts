@@ -1,9 +1,10 @@
 /**
- * How far a scene reaches. Only generous boxes: they decide how much of a
- * tilted sheet an export draws (renderer.ts, sheetPart), so too large costs a
- * little time, and too small would cut something off.
+ * How far layers and scenes reach. Only generous boxes: they decide how much of
+ * a tilted sheet an export draws and how large an area effects work on
+ * (renderer.ts, sheetPart and effectArea), so too large costs a little time,
+ * and too small would cut something off.
  */
-import type { ResolvedLayer, ResolvedPerspective, ResolvedScene } from "../core/evaluate";
+import type { ResolvedContent, ResolvedLayer, ResolvedPerspective, ResolvedScene } from "../core/evaluate";
 import { apply, type Mat } from "../core/geometry";
 import { fontString, type MeasureText } from "./font";
 
@@ -63,6 +64,43 @@ export function tilted([px, py]: number[], pv: ResolvedPerspective): [number, nu
   return w > 0.05 ? [(Math.cos(b) * x) / w + pv.origin[0], (Math.sin(a) * Math.sin(b) * x + Math.cos(a) * y) / w + pv.origin[1]] : null;
 }
 
+function textBox(c: Extract<ResolvedContent, { type: "text" }>, measure: MeasureText): Box | null {
+  const font = fontString(c);
+  /** Where a line starts and ends, as its letters are spaced. */
+  const run = (text: string, align: string, tracking: number): [number, number] => {
+    const [width, spacing] = [measure(text, font), Array.from(text).length * tracking];
+    const start = align === "left" ? 0 : (width + spacing) / (align === "right" ? -1 : -2);
+    return [start + Math.min(0, spacing), start + width + Math.max(0, spacing)];
+  };
+  const inkOf = (text: string, align: "left" | "center" | "right", tracking: number): Box => {
+    const known = measure.ink?.(text, font, align, tracking);
+    if (known) return known;
+    const [start, end] = run(text, align, tracking);
+    return [start - c.size, -2 * c.size, end + c.size, 1.5 * c.size];
+  };
+  const stroke = 2 * (c.stroke?.width ?? 0); // a miter reaches four half-widths
+  const lines = c.text.split("\n");
+  const below = (b: Box, i: number): Box => [b[0], b[1] + i * c.size * c.lineHeight, b[2], b[3] + i * c.size * c.lineHeight];
+  if (!c.chars) {
+    // The page may set a line up to 1% wider than the canvas measures it, and space its last letter differently.
+    const slack = (b: Box) => grow(b, (b[2] - b[0]) / 100)!;
+    return grow(union(lines.map((line, i) => below(slack(inkOf(line, c.align, c.tracking)), i))), stroke + Math.abs(c.tracking));
+  }
+  // Animated characters move, turn and grow around their own middle (renderer.ts, textContent).
+  const middle = -0.35 * c.size;
+  let far = 0; // from there to the end of the ink, at most
+  for (const ch of new Set(c.text)) {
+    const [left, top, right, bottom] = inkOf(ch, "center", 0);
+    far = Math.max(far, Math.hypot(Math.max(-left, right), Math.max(middle - top, bottom - middle)));
+  }
+  const reach = c.chars.map((ch) => Math.abs(ch.dx) + Math.abs(ch.dy) + 2 * Math.max(0, ch.blur) + (far + stroke) * Math.max(Math.abs(ch.sx), Math.abs(ch.sy)));
+  const middles = lines.map((line, i) => {
+    const [start, end] = run(line, c.align, c.tracking);
+    return below([start, middle, end, middle], i);
+  });
+  return grow(union(middles), Math.max(0, ...reach) + Math.abs(c.tracking));
+}
+
 function layerBox(L: ResolvedLayer, measure: MeasureText): Box | null {
   const c = L.content;
   switch (c.type) {
@@ -76,14 +114,8 @@ function layerBox(L: ResolvedLayer, measure: MeasureText): Box | null {
       const one = grow(union(c.paths.map(pathBox)), stroke);
       return c.repeats ? union(c.repeats.map((r) => placed(one, r.matrix))) : one;
     }
-    case "text": {
-      const lines = c.text.split("\n");
-      const width = Math.max(...lines.map((l) => measure(l, fontString(c)) + Array.from(l).length * Math.abs(c.tracking)));
-      let extra = c.size + 2 * (c.stroke?.width ?? 0);
-      for (const ch of c.chars ?? []) extra = Math.max(extra, Math.abs(ch.dx) + Math.abs(ch.dy) + 2 * ch.blur + c.size * (1 + Math.max(Math.abs(ch.sx), Math.abs(ch.sy))));
-      const left = c.align === "left" ? 0 : c.align === "right" ? -width : -width / 2;
-      return grow([left, -c.size, left + width, (lines.length - 1) * c.size * c.lineHeight + c.size * 0.5], extra);
-    }
+    case "text":
+      return textBox(c, measure);
     case "precomp": {
       if (!c.scene) return null;
       if (!c.perspective) return [0, 0, c.width, c.height]; // cut off at its frame
@@ -97,8 +129,11 @@ function layerBox(L: ResolvedLayer, measure: MeasureText): Box | null {
   }
 }
 
+/** Around what a layer draws, effects included, in the pixels of the comp around it; null when that is nothing. */
+export const drawnBox = (L: ResolvedLayer, measure: MeasureText): Box | null => grow(placed(layerBox(L, measure), L.matrix), spreadOf(L.effects));
+
 /** Around everything a scene draws, in its own pixels; null when that is nothing. */
 export function sceneBox(scene: ResolvedScene, measure: MeasureText): Box | null {
   const drawn = scene.layers.filter((L) => L.active && !L.isMatteSource);
-  return union([scene.background ? [0, 0, scene.width, scene.height] : null, ...drawn.map((L) => grow(placed(layerBox(L, measure), L.matrix), spreadOf(L.effects)))]);
+  return union([scene.background ? [0, 0, scene.width, scene.height] : null, ...drawn.map((L) => drawnBox(L, measure))]);
 }

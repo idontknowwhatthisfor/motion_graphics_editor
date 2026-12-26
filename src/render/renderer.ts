@@ -6,7 +6,7 @@
 import type { CharState, ResolvedLayer, ResolvedMask, ResolvedPaint, ResolvedPerspective, ResolvedScene } from "../core/evaluate";
 import { seedOf } from "../core/expressions";
 import { apply, IDENTITY, invert, multiply, type Mat } from "../core/geometry";
-import { around, cornersOf, sceneBox, spreadOf, type Box } from "./bounds";
+import { around, cornersOf, drawnBox, sceneBox, spreadOf, type Box } from "./bounds";
 import { fontString, withFallback, type MeasureText } from "./font";
 import { domChanges, h, patchChildren, SVG_NS, type Attrs, type VNode } from "./vdom";
 
@@ -18,12 +18,20 @@ const matrix = (m: Mat) => `matrix(${m.map(num).join(" ")})`;
 const safe = (id: string) => id.replace(/[^a-zA-Z0-9_-]/g, "_");
 
 let sharedCtx: CanvasRenderingContext2D | null = null;
-export const canvasMeasure: MeasureText = (text, font) => {
+function metrics(text: string, font: string, align: CanvasTextAlign = "left", tracking = 0): TextMetrics | null {
   if (!sharedCtx) sharedCtx = document.createElement("canvas").getContext("2d");
-  if (!sharedCtx) return text.length * 10;
+  if (!sharedCtx) return null;
   sharedCtx.font = font;
-  return sharedCtx.measureText(text).width;
-};
+  sharedCtx.textAlign = align;
+  sharedCtx.letterSpacing = `${tracking}px`;
+  return sharedCtx.measureText(text);
+}
+export const canvasMeasure: MeasureText = Object.assign((text: string, font: string) => metrics(text, font)?.width ?? text.length * 10, {
+  ink(text: string, font: string, align: CanvasTextAlign, tracking: number): Box | null {
+    const m = metrics(text, font, align, tracking);
+    return m && [-m.actualBoundingBoxLeft, -m.actualBoundingBoxAscent, m.actualBoundingBoxRight, m.actualBoundingBoxDescent];
+  },
+});
 
 interface Ctx {
   defs: VNode[];
@@ -507,8 +515,21 @@ function effectFilter(ctx: Ctx, L: ResolvedLayer): string | undefined {
     }
   }
   if (!prims.length) return undefined;
+  return define(ctx, "filter", `fx_${safe(L.id)}`, { filterUnits: "userSpaceOnUse", ...effectArea(ctx, L), "color-interpolation-filters": "sRGB" }, prims);
+}
+
+/**
+ * The area a layer's effects work on: around what they draw, and at most the
+ * comp's own size past its frame. Chrome goes through all of it for each step
+ * of each effect. It used to be three times the comp for every layer, however
+ * small, and the shadows on a pinboard took most of a frame's time.
+ */
+function effectArea(ctx: Ctx, L: ResolvedLayer): { x: number; y: number; width: number; height: number } {
   const { width: W, height: H } = ctx.scene;
-  return define(ctx, "filter", `fx_${safe(L.id)}`, { filterUnits: "userSpaceOnUse", x: -W, y: -H, width: 3 * W, height: 3 * H, "color-interpolation-filters": "sRGB" }, prims);
+  const [left, top, right, bottom] = drawnBox(L, ctx.measure) ?? [0, 0, 0, 0];
+  const within = (v: number, size: number) => Math.max(-size, Math.min(2 * size, v));
+  const [x, y] = [Math.floor(within(left - 8, W)), Math.floor(within(top - 8, H))];
+  return { x, y, width: Math.ceil(within(right + 8, W)) - x, height: Math.ceil(within(bottom + 8, H)) - y };
 }
 
 /** Gradient overlay effects: a gradient clipped to the layer's own alpha. */

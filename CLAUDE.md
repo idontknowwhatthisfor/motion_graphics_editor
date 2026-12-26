@@ -340,9 +340,16 @@ Measured on kp's Mac, 1080p ProRes 4444:
 - Node 26: spawnSync with a large input and output froze about 1 time in 160.
   Use spawn for picture data.
 
-Overlapping copies (26 Dec 2026, kp asked for the bottleneck;
-tests/export-raw.test.ts). Measured like the table above, bem-part1 / Main
-exports in 37 s instead of 48.
+Overlapping copies and fitted effects (26 Dec 2026, kp asked for the
+bottleneck; tests/export-raw.test.ts, tests/effect-area.test.ts). Measured like
+the table above:
+
+| | before | after |
+|---|---|---|
+| bem-part1 / Main, whole export | 48 s | 34 s |
+| nine other films, export | | 1.06 to 1.34 times as fast |
+| bem-part1 / Main from 13 s, playback at Full | 18.5 fps | 23 fps |
+| bem-recovered / Main from 13 s, playback at Full | 15.5 fps | 24 fps |
 
 - capture.ts copies a frame out through WebGPU (`readWithGpu`) while the page
   draws the next one. VideoFrame.copyTo stops the page until the graphics chip
@@ -350,6 +357,14 @@ exports in 37 s instead of 48.
   export would come out empty, so it is tried once at the start and listened to
   ("uncapturederror") from then on. Both ways give the same pixels within one
   level.
+- Effects work on `effectArea` (renderer.ts), the layer's `drawnBox`
+  (bounds.ts), no longer on three times the comp. A box that is too small cuts
+  something off, so a new kind of layer or effect needs its reach in bounds.ts
+  and a scene in tests/effect-area.test.ts. Text boxes follow the real ink
+  (`MeasureText.ink`): letters of Zapfino reach twice their size past the line.
+- Left at Full quality: nested comps that never change (desk, pins, logos) are
+  drawn again for every frame. With pictures in their place, and the above,
+  bem-part1 played at 30 fps. Not built.
 
 Milestone 2 (P1) is complete. Then, in PRD order:
 1. Resolve-ready export polish and Gate 1 (kp finishes a 15 s overlay by hand).

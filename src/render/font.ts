@@ -1,5 +1,15 @@
 /** Font strings for the canvas and SVG, and how text is measured. */
-export type MeasureText = (text: string, font: string) => number;
+import type { Box } from "./bounds";
+
+/** Width of a line of text (px). */
+export interface MeasureText {
+  (text: string, font: string): number;
+  /**
+   * Where the ink of a line is, from the point it is aligned to on its baseline.
+   * The letters of some script fonts reach twice their size past the line.
+   */
+  ink?(text: string, font: string, align: "left" | "center" | "right", tracking: number): Box | null;
+}
 
 const GENERIC_FAMILIES = /^(serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-sans-serif|ui-serif|ui-monospace|ui-rounded)$/i;
 /**
